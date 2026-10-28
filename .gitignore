@@ -1,0 +1,52 @@
+# Dependencies
+node_modules/
+apis/vendor/
+frontend/node_modules/
+backend/node_modules/
+
+# Next.js & Build Outputs
+.next/
+frontend/.next/
+backend/.next/
+frontend/out/
+*.tsbuildinfo
+dist/
+build/
+
+# Environment Files (STRICT: Never commit real credentials)
+.env
+.env.*
+!.env.example
+*.env
+*.env.local
+frontend/.env.local
+backend/.env.local
+apis/.env
+apis/.env.*
+!apis/.env.example
+!frontend/.env.example
+!backend/.env.example
+
+# Temporary / Scratch Files & Distributions
+scratch/
+DISTRIBUTIONS_FOR_SENIOR_DEVELOPER/
+*.zip
+*.tar.gz
+
+# Logs & Cache
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+apis/storage/logs/*.log
+apis/storage/framework/cache/*
+apis/storage/framework/sessions/*
+apis/storage/framework/views/*
+apis/bootstrap/cache/*.php
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
