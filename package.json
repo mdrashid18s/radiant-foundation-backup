@@ -1,0 +1,15 @@
+{
+  "name": "radiant-ngo-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Radiant Foundation NGO - Root Workspace",
+  "scripts": {
+    "dev": "npm run dev:all",
+    "dev:all": "powershell -ExecutionPolicy Bypass -File ./start_all.ps1",
+    "dev:frontend": "npm run dev --prefix frontend",
+    "dev:backend": "npm run dev --prefix backend",
+    "dev:apis": "C:\\xampp\\php\\php.exe apis/artisan serve --port=8001",
+    "build:frontend": "npm run build --prefix frontend",
+    "build:backend": "npm run build --prefix backend"
+  }
+}
