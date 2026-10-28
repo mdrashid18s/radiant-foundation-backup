@@ -1,0 +1,277 @@
+@import "tailwindcss";
+
+/* Palette and type from the design brief (docs/). Gold marks the action. */
+@theme {
+  --color-navy: #0b1b3a;
+  --color-navy-2: #12264d;
+  --color-ink: #16294f;
+  --color-body: #4a5265;
+  --color-gold: #b98a2e;
+  --color-gold-dark: #8a6416; /* gold for text on white, passes 4.5:1 */
+  --color-gold-light: #e0c179;
+  --color-cream: #fbf7ee;
+  --color-pearl: #f7f6f2;
+  --color-rule: #e4e2dc;
+  --color-error: #b3261e;
+  --color-leaf: #2f6b4f;
+
+  --breakpoint-xs: 380px;
+
+  --font-sans: var(--font-inter), system-ui, sans-serif;
+
+
+  --animate-rise: rise 700ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-kenburns: kenburns 18s ease-out both;
+  --animate-slide-in: slide-in 380ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-fade-in: fade-in 250ms ease-out both;
+  --animate-item-in: item-in 450ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(16px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes slide-in {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: none;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes item-in {
+    from {
+      opacity: 0;
+      transform: translateX(24px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes kenburns {
+    from {
+      transform: scale(1.08);
+    }
+    to {
+      transform: scale(1);
+    }
+  }
+}
+
+/* Base styles live in a layer so utility classes (e.g. text-white) can override them. */
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    scrollbar-gutter: stable;
+  }
+
+  address {
+    font-style: inherit;
+  }
+
+  body {
+    background: #ffffff;
+    color: var(--color-body);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.7;
+  }
+
+  @media (min-width: 640px) {
+    body {
+      font-size: 17px;
+      line-height: 1.75;
+    }
+  }
+
+  h1,
+  h2,
+  h3 {
+    color: var(--color-navy);
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  ::selection {
+    background: var(--color-gold-light);
+    color: var(--color-navy);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-gold);
+    outline-offset: 3px;
+  }
+}
+
+@layer components {
+  .container-page {
+    @apply mx-auto w-full max-w-[1280px] px-3.5 sm:px-6 lg:px-8;
+  }
+  .eyebrow {
+    @apply inline-flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-semibold tracking-[0.2em] text-gold-dark uppercase;
+  }
+  .eyebrow::before {
+    content: "";
+    @apply h-px w-6 sm:w-8 bg-current;
+  }
+  .btn-primary {
+    @apply inline-flex min-h-10 sm:min-h-12 items-center justify-center gap-1.5 sm:gap-2 rounded-xl bg-gold px-4 py-2 sm:px-7 sm:py-3 text-sm sm:text-[15px] font-semibold text-navy transition-all duration-200 hover:-translate-y-0.5 hover:bg-gold-light hover:shadow-[0_12px_24px_-10px_rgba(185,138,46,0.6)] active:translate-y-0 whitespace-nowrap shrink-0 disabled:translate-y-0 disabled:cursor-not-allowed disabled:opacity-60;
+  }
+  .btn-secondary {
+    @apply inline-flex min-h-10 sm:min-h-12 items-center justify-center gap-1.5 sm:gap-2 rounded-xl border border-navy px-4 py-2 sm:px-7 sm:py-3 text-sm sm:text-[15px] font-semibold text-navy transition-colors duration-200 hover:bg-navy hover:text-white whitespace-nowrap shrink-0;
+  }
+  .btn-ghost-light {
+    @apply inline-flex min-h-10 sm:min-h-12 items-center justify-center gap-1.5 sm:gap-2 rounded-xl border border-white/40 px-4 py-2 sm:px-7 sm:py-3 text-sm sm:text-[15px] font-semibold text-white transition-colors duration-200 hover:border-white hover:bg-white hover:text-navy whitespace-nowrap shrink-0;
+  }
+  .link {
+    @apply font-medium text-gold-dark underline-offset-4 hover:underline;
+  }
+  .field-label {
+    @apply mb-1.5 block text-sm font-medium text-ink;
+  }
+  .field-input {
+    @apply block min-h-12 w-full rounded-xl border border-rule bg-white px-3.5 py-2 text-base text-navy transition-colors placeholder:text-body/50 focus:border-navy focus:outline-none;
+  }
+  .field-input[aria-invalid="true"] {
+    @apply border-error;
+  }
+  .field-error {
+    @apply mt-1.5 text-sm text-error;
+  }
+  .prose-page h2 {
+    @apply mt-12 mb-4 text-[28px] leading-9;
+  }
+  .prose-page h3 {
+    @apply mt-8 mb-2 text-xl;
+  }
+  .prose-page p,
+  .prose-page ul {
+    @apply mb-5 max-w-[68ch];
+  }
+  .prose-page ul {
+    @apply list-disc pl-6;
+  }
+  /* Cards: rounded, layered shadow, lift on hover. */
+  .card {
+    @apply rounded-3xl border border-rule bg-white shadow-[0_1px_2px_rgba(11,27,58,0.04),0_8px_24px_-12px_rgba(11,27,58,0.12)] transition-all duration-300 ease-out;
+  }
+  .card-hover {
+    @apply hover:-translate-y-1.5 hover:border-gold/50 hover:shadow-[0_2px_4px_rgba(11,27,58,0.04),0_30px_60px_-20px_rgba(11,27,58,0.35)];
+  }
+  .img-zoom img {
+    @apply transition-transform duration-700 ease-out;
+  }
+  .img-zoom:hover img {
+    @apply scale-105;
+  }
+}
+
+/* 3D tilt (see TiltCard). */
+.tilt {
+  position: relative;
+  transform: perspective(1000px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transform-style: preserve-3d;
+  transition: transform 400ms cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 300ms ease;
+  will-change: transform;
+}
+.tilt[data-active] {
+  transition: transform 80ms linear, box-shadow 300ms ease;
+}
+.tilt > :first-child {
+  height: 100%;
+}
+.tilt-glare {
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  opacity: 0;
+  background: radial-gradient(circle at var(--gx, 50%) var(--gy, 50%), rgba(255, 255, 255, 0.35), transparent 55%);
+  transition: opacity 300ms ease;
+  mix-blend-mode: soft-light;
+}
+.tilt[data-active] .tilt-glare {
+  opacity: 1;
+}
+/* Content inside a tilted card floats slightly above it. */
+.tilt .float {
+  transform: translateZ(30px);
+}
+
+/* Fade-and-rise as sections scroll into view (progressive enhancement). */
+@supports (animation-timeline: view()) {
+  .reveal {
+    animation: rise linear both;
+    animation-timeline: view();
+    animation-range: entry 0% entry 40%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-timeline: auto !important;
+  }
+}
+
+/* Print Styles for Donation Receipt */
+@media print {
+  header,
+  footer,
+  nav,
+  .print\:hidden,
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white !important;
+    color: black !important;
+  }
+  #printable-tax-receipt,
+  #printable-receipt {
+    display: block !important;
+    width: 100% !important;
+    background: white !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+}
+
+/* Standalone 404 Page - Suppresses default site navbar & 5-column footer */
+html.page-404,
+body.page-404 {
+  overflow: hidden !important;
+  scrollbar-gutter: auto !important;
+  width: 100% !important;
+  max-width: 100vw !important;
+}
+
+body.page-404 > header,
+body.page-404 > footer,
+body.page-404 > nav[aria-label="Quick actions"],
+body.page-404 > .scroll-to-top {
+  display: none !important;
+}
