@@ -32,6 +32,9 @@ scratch/
 DISTRIBUTIONS_FOR_SENIOR_DEVELOPER/
 *.zip
 *.tar.gz
+*.pdf
+*.docx
+*.doc
 
 # Logs & Cache
 logs/
