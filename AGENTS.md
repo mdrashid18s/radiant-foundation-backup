@@ -15,3 +15,8 @@ This repository is configured to strictly enforce the following security policie
 
 3. **Commit Standards**:
    - Commits are structured logically with clear semantic explanations (`feat`, `fix`, `docs`, `chore`, `refactor`).
+
+## 🎯 Target Account & Repository
+- **Owner Account**: `md1203`
+- **Collaborator / Contributor**: `mdrashid18s` (MD Rashid)
+- **Repository**: `radiant-foundation` (`https://github.com/md1203/radiant-foundation.git`)
