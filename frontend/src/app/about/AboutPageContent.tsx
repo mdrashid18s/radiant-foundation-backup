@@ -112,7 +112,7 @@ export function AboutPageContent() {
       </Section>
 
       <section className="bg-navy">
-        <dl className="container-page grid grid-cols-2 gap-y-10 py-16 lg:grid-cols-4">
+        <dl className="container-page grid grid-cols-2 gap-x-4 gap-y-8 py-12 sm:gap-y-10 sm:py-16 lg:grid-cols-4">
           {impactStats.map((s) => (
             <div key={s.label} className="text-center">
               <dd className="text-3xl text-gold-light sm:text-4xl lg:text-5xl">
@@ -130,7 +130,7 @@ export function AboutPageContent() {
         <div className="grid gap-8 sm:gap-12 lg:grid-cols-2">
           <div className="reveal rounded-3xl bg-white p-6 sm:p-10 shadow-sm border border-rule/50">
             <p className="eyebrow">{lang === "hi" ? "दृष्टिकोण (Vision)" : "Vision"}</p>
-            <p className="mt-4 text-xl sm:text-2xl leading-10 text-navy font-semibold">
+            <p className="mt-4 text-lg leading-7 sm:text-2xl sm:leading-10 text-navy font-semibold">
               {lang === "hi"
                 ? "एक ऐसा गाँव जहाँ हर बच्चा स्कूल पूरा करे, हर परिवार को डॉक्टर सुलभ हो, और हर महिला अपनी आय स्वयं अर्जित करे।"
                 : "A village where every child finishes school, every family can see a doctor, and every woman earns her own income."}
@@ -138,7 +138,7 @@ export function AboutPageContent() {
           </div>
           <div className="reveal rounded-3xl bg-white p-6 sm:p-10 shadow-sm border border-rule/50">
             <p className="eyebrow">{lang === "hi" ? "लक्ष्य (Mission)" : "Mission"}</p>
-            <p className="mt-4 text-xl sm:text-2xl leading-10 text-navy font-semibold">
+            <p className="mt-4 text-lg leading-7 sm:text-2xl sm:leading-10 text-navy font-semibold">
               {lang === "hi"
                 ? "दरभंगा, बिहार के ग्रामीण समुदायों के साथ शिक्षा, स्वास्थ्य, आजीविका और पर्यावरण पर कार्य करना तथा परिणामों को पूरी पारदर्शिता से प्रस्तुत करना।"
                 : "To work alongside rural communities in Darbhanga, Bihar on education, health, livelihoods and the environment, and to report the results openly."}

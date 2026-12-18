@@ -1,6 +1,6 @@
 "use client";
 
-import { ngoApi, type ActivityLogItem } from "@/lib/api-sdk";
+import { type ActivityLogItem } from "@/lib/api-sdk";
 
 const SESSION_KEY = "ngo_session_id";
 const USER_KEY = "ngo_tracker_user";
@@ -80,7 +80,7 @@ export class ActivityTracker {
     event_category: string;
     event_action: string;
     event_label?: string;
-    event_data?: Record<string, any>;
+    event_data?: Record<string, unknown>;
     status?: "success" | "failed" | "dropped_off" | "warning" | "info";
     error_message?: string;
     step_number?: number;
@@ -148,7 +148,7 @@ export class ActivityTracker {
     action: string,
     label: string,
     step: number,
-    data?: Record<string, any>,
+    data?: Record<string, unknown>,
     status: "success" | "failed" | "dropped_off" | "warning" | "info" = "info",
     error?: string
   ) {
@@ -167,7 +167,7 @@ export class ActivityTracker {
     action: string,
     label: string,
     reason: string,
-    data?: Record<string, any>
+    data?: Record<string, unknown>
   ) {
     this.track({
       event_category: "dropoff",

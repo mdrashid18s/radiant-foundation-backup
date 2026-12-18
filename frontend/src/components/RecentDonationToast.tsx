@@ -136,7 +136,9 @@ export function RecentDonationToast() {
       const raw = localStorage.getItem("ngo_recent_donations");
       if (raw) {
         const parsed = JSON.parse(raw);
-        localItems = Array.isArray(parsed) ? parsed.filter((x: any) => !/\s[A-Z]\.$/.test(x.name)) : [];
+        localItems = Array.isArray(parsed)
+          ? (parsed as DonationFeedItem[]).filter((x) => !/\s[A-Z]\.$/.test(x.name))
+          : [];
       }
     } catch {}
 
@@ -158,11 +160,13 @@ export function RecentDonationToast() {
 
   // Initial mount & live event listener
   useEffect(() => {
-    refreshFeed();
+    const initialTimer = setTimeout(() => {
+      void refreshFeed();
+    }, 0);
 
     // Listen for instant donation completed event in the browser
-    const handleDonationEvent = (e: any) => {
-      const newDonation = e.detail as DonationFeedItem;
+    const handleDonationEvent = (e: Event) => {
+      const newDonation = (e as CustomEvent<DonationFeedItem>).detail;
       if (!newDonation) return;
 
       setFeed((prev) => {
@@ -186,6 +190,7 @@ export function RecentDonationToast() {
     }, 35000);
 
     return () => {
+      clearTimeout(initialTimer);
       window.removeEventListener("ngo_donation_completed", handleDonationEvent);
       clearInterval(pollInterval);
     };
@@ -201,9 +206,10 @@ export function RecentDonationToast() {
     }, 3000);
 
     // Rotate every 13 seconds
+    let switchTimer: ReturnType<typeof setTimeout> | undefined;
     const interval = setInterval(() => {
       setVisible(false);
-      setTimeout(() => {
+      switchTimer = setTimeout(() => {
         setIndex((prev) => {
           const list = feedRef.current;
           return list.length > 0 ? (prev + 1) % list.length : 0;
@@ -214,6 +220,7 @@ export function RecentDonationToast() {
 
     return () => {
       clearTimeout(initialTimer);
+      clearTimeout(switchTimer);
       clearInterval(interval);
     };
   }, [dismissed]);
@@ -224,7 +231,7 @@ export function RecentDonationToast() {
 
   return (
     <div
-      className={`fixed bottom-20 sm:bottom-6 left-3 sm:left-6 z-30 max-w-[320px] xs:max-w-[340px] transition-all duration-500 ease-out pointer-events-auto ${
+      className={`fixed bottom-20 sm:bottom-6 left-3 sm:left-6 z-30 max-w-[320px] xs:max-w-[340px] transition-all duration-500 ease-out pointer-events-auto [body[data-hide-toast]_&]:invisible ${
         visible
           ? "translate-y-0 opacity-100 scale-100"
           : "translate-y-6 opacity-0 scale-95 pointer-events-none"

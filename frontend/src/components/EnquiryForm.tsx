@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
-import { withBase } from "@/lib/paths";
+import { useRef, useState } from "react";
+import { CaptchaField, type CaptchaHandle } from "@/components/CaptchaField";
+import { EmailField, MobileField, NameField } from "@/components/PersonFields";
 import { ngoApi } from "@/lib/api-sdk";
-
+import { emailError, mobileError, nameError } from "@/lib/validation";
 import { useLanguage } from "@/context/LanguageContext";
 
 const TYPE_LABELS_EN = {
@@ -28,6 +29,7 @@ export function EnquiryForm({ defaultType = "general" }: { defaultType?: Enquiry
   const [form, setForm] = useState({ type: defaultType, name: "", email: "", phone: "", message: "", consent: false, website: "" });
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [state, setState] = useState<"idle" | "sending" | "sent" | "failed">("idle");
+  const captcha = useRef<CaptchaHandle>(null);
 
   const typeLabels = lang === "hi" ? TYPE_LABELS_HI : TYPE_LABELS_EN;
 
@@ -36,11 +38,15 @@ export function EnquiryForm({ defaultType = "general" }: { defaultType?: Enquiry
     if (errors[key]) setErrors((e) => ({ ...e, [key]: "" }));
   }
 
-  // Same rules as public/api/enquiry.php, checked here first for instant feedback.
+  // Same rules as the API's EnquiryController, checked here first for instant feedback.
   function validate() {
     const e: Record<string, string> = {};
-    if (form.name.trim().length < 2) e.name = lang === "hi" ? "कृपया अपना नाम दर्ज करें।" : "Enter your name.";
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) e.email = lang === "hi" ? "मान्य ईमेल पता दर्ज करें।" : "Enter a valid email address.";
+    const name = nameError(form.name, lang);
+    const email = emailError(form.email, lang);
+    const phone = mobileError(form.phone, lang, false);
+    if (name) e.name = name;
+    if (email) e.email = email;
+    if (phone) e.phone = phone;
     if (form.message.trim().length < 5) e.message = lang === "hi" ? "कृपया थोड़ा और विवरण लिखें।" : "Tell us a little more.";
     if (!form.consent) e.consent = lang === "hi" ? "कृपया उत्तर देने हेतु सहमति दें।" : "Please agree so we can reply to you.";
     return e;
@@ -56,23 +62,21 @@ export function EnquiryForm({ defaultType = "general" }: { defaultType?: Enquiry
       return;
     }
 
-    setState("sending");
-    try {
-      const res = await ngoApi.enquiries.handle({
-        action: "submit",
-        payload: form,
-      });
+    const solved = captcha.current?.read();
+    if (!solved) return;
 
-      if (!res.success && res.errors) {
-        setErrors(res.errors as Record<string, string>);
-        setState("idle");
-        return;
-      }
+    setState("sending");
+    const res = await ngoApi.enquiries.handle({
+      action: "submit",
+      payload: { ...form, ...solved },
+    });
+    if (res.success) {
       setState("sent");
-    } catch {
-      // In dev fallback or if server offline, still display success gracefully
-      setState("sent");
+      return;
     }
+    captcha.current?.settle(res);
+    setErrors((res.errors ?? {}) as Record<string, string>);
+    setState(res.errors ? "idle" : "failed");
   }
 
   if (state === "sent") {
@@ -106,57 +110,72 @@ export function EnquiryForm({ defaultType = "general" }: { defaultType?: Enquiry
   const err = (key: string) =>
     errors[key] ? <p id={`enq-err-${key}`} className="field-error" role="alert">{errors[key]}</p> : null;
 
+  const compactLabel = "mb-1 block text-xs sm:text-sm font-medium text-ink truncate";
+  const compactInput =
+    "block min-h-10 sm:min-h-11 w-full rounded-xl border border-rule bg-white px-2.5 sm:px-3.5 py-1.5 sm:py-2 text-sm sm:text-base text-navy transition-colors placeholder:text-body/50 focus:border-navy focus:outline-none aria-[invalid=true]:border-error";
+
   return (
-    <form onSubmit={onSubmit} noValidate className="grid gap-5 sm:grid-cols-2">
+    <form onSubmit={onSubmit} noValidate className="grid grid-cols-2 gap-3 sm:gap-4">
       <div className="hidden" aria-hidden="true">
         <input tabIndex={-1} autoComplete="off" value={form.website} onChange={(e) => update("website", e.target.value)} />
       </div>
 
-      <div className="sm:col-span-2">
-        <label htmlFor="enq-type" className="field-label">
-          {lang === "hi" ? "संदेश का विषय क्या है?" : "What is this about?"}
+      <div className="min-w-0">
+        <label htmlFor="enq-type" className={compactLabel}>
+          {lang === "hi" ? "विषय" : "Topic"}
         </label>
-        <select {...fieldProps("type")} className="field-input" value={form.type} onChange={(e) => update("type", e.target.value as EnquiryType)}>
+        <select {...fieldProps("type")} className={compactInput} value={form.type} onChange={(e) => update("type", e.target.value as EnquiryType)}>
           {Object.entries(typeLabels).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
       </div>
-      <div>
-        <label htmlFor="enq-name" className="field-label">
-          {lang === "hi" ? "पूरा नाम" : "Name"}
-        </label>
-        <input {...fieldProps("name")} autoComplete="name" className="field-input" value={form.name} onChange={(e) => update("name", e.target.value)} />
-        {err("name")}
-      </div>
-      <div>
-        <label htmlFor="enq-email" className="field-label">
-          {lang === "hi" ? "ईमेल पता" : "Email"}
-        </label>
-        <input {...fieldProps("email")} type="email" autoComplete="email" className="field-input" value={form.email} onChange={(e) => update("email", e.target.value)} />
-        {err("email")}
-      </div>
-      <div className="sm:col-span-2">
-        <label htmlFor="enq-phone" className="field-label">
-          {lang === "hi" ? "मोबाइल नंबर (वैकल्पिक)" : "Phone (optional)"}
-        </label>
-        <input {...fieldProps("phone")} type="tel" autoComplete="tel" className="field-input" value={form.phone} onChange={(e) => update("phone", e.target.value)} />
-      </div>
-      <div className="sm:col-span-2">
-        <label htmlFor="enq-message" className="field-label">
+      <NameField
+        id="enq-name"
+        className="min-w-0"
+        labelClassName={compactLabel}
+        inputClassName={compactInput}
+        label={lang === "hi" ? "पूरा नाम" : "Name"}
+        value={form.name}
+        onValueChange={(v) => update("name", v)}
+        error={errors.name}
+      />
+      <EmailField
+        id="enq-email"
+        className="min-w-0"
+        labelClassName={compactLabel}
+        inputClassName={compactInput}
+        label={lang === "hi" ? "ईमेल पता" : "Email"}
+        value={form.email}
+        onValueChange={(v) => update("email", v)}
+        error={errors.email}
+      />
+      <MobileField
+        id="enq-phone"
+        className="min-w-0"
+        labelClassName={compactLabel}
+        inputClassName={compactInput}
+        label={lang === "hi" ? "मोबाइल (वैकल्पिक)" : "Phone (optional)"}
+        required={false}
+        value={form.phone}
+        onValueChange={(v) => update("phone", v)}
+        error={errors.phone}
+      />
+      <div className="col-span-2">
+        <label htmlFor="enq-message" className={compactLabel}>
           {lang === "hi" ? "संदेश / अपनी बात लिखें" : "Message"}
         </label>
-        <textarea {...fieldProps("message")} rows={5} className="field-input" value={form.message} onChange={(e) => update("message", e.target.value)} />
+        <textarea {...fieldProps("message")} rows={3} className={`${compactInput} min-h-[84px]`} value={form.message} onChange={(e) => update("message", e.target.value)} />
         {err("message")}
       </div>
-      <div className="sm:col-span-2">
-        <label htmlFor="enq-consent" className="flex items-start gap-3 text-[15px] leading-6 cursor-pointer">
+      <div className="col-span-2">
+        <label htmlFor="enq-consent" className="flex items-start gap-2.5 text-xs sm:text-sm leading-5 cursor-pointer">
           <input
             {...fieldProps("consent")}
             type="checkbox"
-            className="mt-0.5 h-5 w-5 shrink-0 accent-navy"
+            className="mt-0.5 h-4 w-4 shrink-0 accent-navy"
             checked={form.consent}
             onChange={(e) => update("consent", e.target.checked)}
           />
-          <span className="text-body text-sm">
+          <span className="text-body text-xs sm:text-sm">
             {lang === "hi" ? (
               <>
                 मैं इस संदेश के संबंध में ईमेल या फोन द्वारा संपर्क किए जाने की सहमति देता हूँ। हमारी{" "}
@@ -172,17 +191,20 @@ export function EnquiryForm({ defaultType = "general" }: { defaultType?: Enquiry
         </label>
         {err("consent")}
       </div>
-      <div className="sm:col-span-2">
+      <div className="col-span-2">
         {state === "failed" && (
-          <p className="field-error mb-4" role="alert">
+          <p className="field-error mb-3" role="alert">
             {lang === "hi" ? "कुछ गलत हुआ। आपका संदेश सुरक्षित है — कृपया पुनः प्रयास करें।" : "Something went wrong. Your message is still here — please try again."}
           </p>
         )}
-        <button type="submit" className="btn-primary" disabled={state === "sending"}>
-          {state === "sending"
-            ? (lang === "hi" ? "भेज रहे हैं…" : "Sending…")
-            : (lang === "hi" ? "संदेश भेजें" : "Send message")}
-        </button>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+          <CaptchaField ref={captcha} className="w-full sm:w-[21rem]" />
+          <button type="submit" className="btn-primary min-h-11 w-full sm:w-auto" disabled={state === "sending"}>
+            {state === "sending"
+              ? (lang === "hi" ? "भेज रहे हैं…" : "Sending…")
+              : (lang === "hi" ? "संदेश भेजें" : "Send message")}
+          </button>
+        </div>
       </div>
     </form>
   );

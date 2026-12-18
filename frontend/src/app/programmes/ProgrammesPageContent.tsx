@@ -4,42 +4,24 @@ import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { images } from "@/content/images";
-import { programmes } from "@/content/programmes";
+import { programmes, type Programme } from "@/content/programmes";
+import { getProgrammeHref, mapApiProgrammeToProgramme } from "@/lib/programmes-live";
 import { Counter } from "@/components/Counter";
 import { CtaBand, PageHeader, Section } from "@/components/ui";
 import { ArrowIcon, PinIcon } from "@/components/icons";
 import { useLanguage } from "@/context/LanguageContext";
-import { ngoApi } from "@/lib/api-sdk";
+import { ngoApi, type ProgramItem } from "@/lib/api-sdk";
 
 export function ProgrammesPageContent() {
   const { lang } = useLanguage();
-  const [liveProgrammes, setLiveProgrammes] = useState<any[]>(programmes);
+  const [liveProgrammes, setLiveProgrammes] = useState<Programme[]>(programmes);
 
   useEffect(() => {
     ngoApi.programs
       .handle({ action: "list", filters: { status: "active" } })
-      .then((res: any) => {
-        if (res.success && res.data && res.data.length > 0) {
-          const mapped = res.data.map((p: any) => {
-            const localMatch = programmes.find((lp) => lp.slug === p.slug);
-            return {
-              slug: p.slug,
-              title: p.title,
-              tagline: p.tagline,
-              summary: p.summary,
-              problem: p.problem || localMatch?.problem || "",
-              approach: p.approach || localMatch?.approach || [],
-              where: p.where_location || localMatch?.where || "",
-              since: p.since_year || localMatch?.since || "",
-              image: localMatch?.image || images[p.image as keyof typeof images] || images.education,
-              imageAlt: p.image_alt || localMatch?.imageAlt || p.title,
-              gallery: p.gallery || localMatch?.gallery || [],
-              facts: p.facts || localMatch?.facts || [],
-              giftExamples: p.gift_examples || localMatch?.giftExamples || [],
-              story: p.story || localMatch?.story || { name: "", place: "", quote: "" },
-            };
-          });
-          setLiveProgrammes(mapped);
+      .then((res) => {
+        if (res.success && Array.isArray(res.data) && res.data.length > 0) {
+          setLiveProgrammes((res.data as ProgramItem[]).map(mapApiProgrammeToProgramme));
         }
       })
       .catch(() => {
@@ -135,7 +117,7 @@ export function ProgrammesPageContent() {
             return (
               <article key={p.slug} className="grid items-center gap-8 sm:gap-10 lg:grid-cols-2 lg:gap-20">
                 <Link
-                  href={`/programmes/${p.slug}`}
+                  href={getProgrammeHref(p.slug)}
                   className={`img-zoom reveal relative block aspect-[4/3] overflow-hidden rounded-3xl ${
                     i % 2 ? "lg:order-2" : ""
                   }`}
@@ -145,7 +127,7 @@ export function ProgrammesPageContent() {
                     alt={p.imageAlt}
                     fill
                     sizes="(min-width: 1024px) 50vw, 100vw"
-                    placeholder="blur"
+                    placeholder={typeof p.image === "string" ? "empty" : "blur"}
                     className="object-cover"
                   />
                 </Link>
@@ -168,7 +150,7 @@ export function ProgrammesPageContent() {
                     ))}
                   </dl>
                   <div className="mt-6 sm:mt-8 flex flex-wrap items-center gap-6">
-                    <Link href={`/programmes/${p.slug}`} className="btn-secondary">
+                    <Link href={getProgrammeHref(p.slug)} className="btn-secondary">
                       {lang === "hi" ? "विस्तार से जानें" : "Learn more"} <ArrowIcon />
                     </Link>
                     <Link href={`/donate?programme=${p.slug}`} className="link font-semibold">

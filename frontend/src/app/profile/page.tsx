@@ -2,16 +2,21 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ngoApi, type DonorItem, type DonationItem } from "@/lib/api-sdk";
+import { EmailField, MobileField, NameField } from "@/components/PersonFields";
+import { ngoApi, type ApiResponse, type DonorDonationSummary, type DonorItem, type DonationItem } from "@/lib/api-sdk";
 import { formatINR } from "@/lib/donation";
-import { programmes } from "@/content/programmes";
+import { site } from "@/config/site";
+import { useSiteSettings } from "@/lib/site-settings";
+import { DonorDonationCard, isDonationPaid, isDonationValidHistory } from "@/components/DonorDonationCard";
 import { HeartIcon, ReceiptIcon, ShieldIcon, UserIcon } from "@/components/icons";
 import { tracker } from "@/lib/tracker";
 import { printReceipt, numberToWordsINR } from "@/lib/receipt";
 import { useLanguage } from "@/context/LanguageContext";
+import { cleanMobile, displayMobile, emailError, mobileError, nameError } from "@/lib/validation";
 
 export default function DonorProfilePage() {
   const { lang } = useLanguage();
+  const orgSettings = useSiteSettings();
   const [donor, setDonor] = useState<DonorItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [donations, setDonations] = useState<DonationItem[]>([]);
@@ -43,30 +48,29 @@ export default function DonorProfilePage() {
     show: false,
   });
 
-  // Logout Confirmation Modal State
-  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
-
-  // Toggle see all donations
-  const [showAllDonations, setShowAllDonations] = useState(false);
+  // Donor donation summary (for initial counts & totals without loading all rows upfront)
+  const [donationSummary, setDonationSummary] = useState<DonorDonationSummary | null>(null);
 
   // Load donor session
   useEffect(() => {
     loadSession();
     window.addEventListener("ngo_donor_updated", loadSession);
     return () => window.removeEventListener("ngo_donor_updated", loadSession);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function loadSession() {
     setLoading(true);
     try {
+      const token = localStorage.getItem("ngo_donor_token");
       const raw = localStorage.getItem("ngo_donor");
-      if (raw) {
+      if (raw && token) {
         const storedDonor = JSON.parse(raw);
         if (storedDonor && storedDonor.email) {
           setDonor(storedDonor);
           setEditForm({
             name: storedDonor.name || "",
-            phone: storedDonor.phone || "",
+            phone: cleanMobile(storedDonor.phone ?? ""),
             pan: storedDonor.pan || "",
             address: storedDonor.address || "",
           });
@@ -79,12 +83,26 @@ export default function DonorProfilePage() {
               }
             } catch {}
           }
-          // Fetch live profile + donation history from API
-          await fetchProfileData(storedDonor.email);
+          const cachedSummary = localStorage.getItem("ngo_donor_summary");
+          if (cachedSummary) {
+            try {
+              const parsedSummary = JSON.parse(cachedSummary);
+              if (parsedSummary && typeof parsedSummary.total_count === "number") {
+                setDonationSummary(parsedSummary);
+              }
+            } catch {}
+          }
+          // Fetch live profile + top 3 recent donations + SQL aggregate summary
+          await fetchProfileData();
         } else {
           setDonor(null);
         }
       } else {
+        if (raw) {
+          localStorage.removeItem("ngo_donor");
+          localStorage.removeItem("ngo_donor_donations");
+          localStorage.removeItem("ngo_donor_summary");
+        }
         setDonor(null);
       }
     } catch {
@@ -94,18 +112,23 @@ export default function DonorProfilePage() {
     }
   }
 
-  async function fetchProfileData(email: string) {
+  async function fetchProfileData() {
     setRefreshing(true);
     try {
-      const res = await ngoApi.donors.getProfile(email);
+      const res = await ngoApi.donors.getProfile();
+      if (res.status === 401 || res.status === 403) {
+        clearLocalSession();
+        return;
+      }
       if (res.success && res.data) {
         if (res.data.donor) {
+          const email = res.data.donor.email;
           setDonor(res.data.donor);
           tracker.identify({ email, name: res.data.donor.name || undefined, phone: res.data.donor.phone || undefined });
           tracker.funnelStep("profile_view", "Donor viewed self-service dashboard", 1, { email });
           setEditForm({
             name: res.data.donor.name || "",
-            phone: res.data.donor.phone || "",
+            phone: cleanMobile(res.data.donor.phone ?? ""),
             pan: res.data.donor.pan || "",
             address: res.data.donor.address || "",
           });
@@ -115,6 +138,13 @@ export default function DonorProfilePage() {
           setDonations(res.data.donations);
           try {
             localStorage.setItem("ngo_donor_donations", JSON.stringify(res.data.donations));
+          } catch {}
+        }
+        const summary = res.data.donation_summary ?? (res as ApiResponse & { donation_summary?: DonorDonationSummary }).donation_summary;
+        if (summary && typeof summary.total_count === "number") {
+          setDonationSummary(summary);
+          try {
+            localStorage.setItem("ngo_donor_summary", JSON.stringify(summary));
           } catch {}
         }
       }
@@ -129,8 +159,8 @@ export default function DonorProfilePage() {
   async function handleSendLoginOtp(e: React.FormEvent) {
     e.preventDefault();
     const email = loginEmail.trim();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setLoginError("Please enter a valid email address.");
+    if (emailError(email)) {
+      document.getElementById("login-email")?.focus();
       return;
     }
     setLoginLoading(true);
@@ -169,17 +199,31 @@ export default function DonorProfilePage() {
       });
       if (res.success && res.data?.donor) {
         const donorData = res.data.donor;
+        const token = res.data.token ?? (res as { token?: string }).token;
+        if (token) {
+          localStorage.setItem("ngo_donor_token", token);
+        }
         localStorage.setItem("ngo_donor", JSON.stringify(donorData));
         window.dispatchEvent(new Event("ngo_donor_updated"));
         setDonor(donorData);
         setEditForm({
           name: donorData.name || "",
-          phone: donorData.phone || "",
+          phone: cleanMobile(donorData.phone ?? ""),
           pan: donorData.pan || "",
           address: donorData.address || "",
         });
         if (Array.isArray(res.data.donations)) {
           setDonations(res.data.donations);
+          try {
+            localStorage.setItem("ngo_donor_donations", JSON.stringify(res.data.donations));
+          } catch {}
+        }
+        const summary = res.data.donation_summary ?? (res as ApiResponse & { donation_summary?: DonorDonationSummary }).donation_summary;
+        if (summary && typeof summary.total_count === "number") {
+          setDonationSummary(summary);
+          try {
+            localStorage.setItem("ngo_donor_summary", JSON.stringify(summary));
+          } catch {}
         }
         setLoginStep("email");
         setLoginOtp("");
@@ -198,6 +242,9 @@ export default function DonorProfilePage() {
   async function handleSaveProfile(e: React.FormEvent) {
     e.preventDefault();
     if (!donor) return;
+    // The fields show their own messages; just go to the first one that is wrong.
+    if (nameError(editForm.name)) return document.getElementById("profile-name")?.focus();
+    if (mobileError(editForm.phone, lang, false)) return document.getElementById("profile-phone")?.focus();
     setSavingProfile(true);
     setProfileMsg(null);
 
@@ -213,6 +260,13 @@ export default function DonorProfilePage() {
       if (res.success && res.data?.donor) {
         const updated = res.data.donor;
         setDonor(updated);
+        const summary = res.data.donation_summary ?? (res as ApiResponse & { donation_summary?: DonorDonationSummary }).donation_summary;
+        if (summary && typeof summary.total_count === "number") {
+          setDonationSummary(summary);
+          try {
+            localStorage.setItem("ngo_donor_summary", JSON.stringify(summary));
+          } catch {}
+        }
         tracker.funnelStep("profile_updated", "Saved updated donor details", 2, {
           email: donor.email,
           has_pan: Boolean(updated.pan),
@@ -239,27 +293,32 @@ export default function DonorProfilePage() {
     }
   }
 
-  function confirmLogout() {
+  function clearLocalSession() {
+    localStorage.removeItem("ngo_donor_token");
     localStorage.removeItem("ngo_donor");
     localStorage.removeItem("ngo_donor_donations");
+    localStorage.removeItem("ngo_donor_summary");
     window.dispatchEvent(new Event("ngo_donor_updated"));
     setDonor(null);
     setDonations([]);
-    setShowLogoutConfirm(false);
+    setDonationSummary(null);
   }
 
   // Calculations - Filter out pending donations (keep only verified and cancelled)
-  const validDonations = donations.filter((item) => {
-    const st = (item.status || item.payment_status || "").toLowerCase();
-    return st !== "pending" && st !== "created" && st !== "initiated" && st !== "pledged";
-  });
+  const validDonations = donations.filter(isDonationValidHistory);
 
-  const paidDonations = validDonations.filter((d) => {
-    const st = (d.status || d.payment_status || "verified").toLowerCase();
-    return st === "paid" || st === "verified" || st === "success";
-  });
-  const totalContributed = paidDonations.reduce((sum, d) => sum + Number(d.amount), 0);
-  const displayedDonations = showAllDonations ? validDonations : validDonations.slice(0, 3);
+  const paidDonations = validDonations.filter(isDonationPaid);
+  const totalDonationCount = Math.max(donationSummary?.total_count ?? 0, validDonations.length);
+  const totalContributed =
+    donationSummary?.total_contributed ?? paidDonations.reduce((sum, d) => sum + Number(d.amount), 0);
+  const total80gEligible =
+    donationSummary?.total_80g_eligible ??
+    paidDonations
+      .filter((d) => d.wants_80g ?? Boolean(donor?.pan))
+      .reduce((sum, d) => sum + Number(d.amount), 0);
+  const totalTaxSaved80g = donationSummary?.total_tax_saved_80g ?? Math.round(total80gEligible * 0.5);
+  const initialDonationLimit = site.donorHistory.initialLimit;
+  const displayedDonations = validDonations.slice(0, initialDonationLimit);
 
   if (loading) {
     return (
@@ -301,23 +360,20 @@ export default function DonorProfilePage() {
             <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-navy via-gold to-navy" />
 
             {loginStep === "email" ? (
-              <form onSubmit={handleSendLoginOtp} className="space-y-5">
+              <form onSubmit={handleSendLoginOtp} noValidate className="space-y-5">
                 <div>
-                  <label htmlFor="login-email" className="block text-xs font-semibold uppercase tracking-wider text-navy mb-2">
-                    {lang === "hi" ? "पंजीकृत ईमेल पता" : "Registered Email Address"}
-                  </label>
-                  <input
+                  <EmailField
                     id="login-email"
-                    type="email"
-                    required
+                    label={lang === "hi" ? "पंजीकृत ईमेल पता" : "Registered Email Address"}
                     placeholder="name@example.com"
                     autoFocus
                     value={loginEmail}
-                    onChange={(e) => {
-                      setLoginEmail(e.target.value);
+                    onValueChange={(v) => {
+                      setLoginEmail(v);
                       setLoginError("");
                     }}
-                    className="w-full rounded-2xl border-2 border-rule px-4 py-3 text-sm text-navy focus:border-gold focus:outline-none transition bg-pearl/20"
+                    labelClassName="block text-xs font-semibold uppercase tracking-wider text-navy mb-2"
+                    inputClassName="w-full rounded-2xl border-2 border-rule px-4 py-3 text-sm text-navy focus:border-gold focus:outline-none transition bg-pearl/20"
                   />
                   <p className="mt-1.5 text-xs text-body/70">
                     {lang === "hi"
@@ -440,8 +496,8 @@ export default function DonorProfilePage() {
   // VIEW B: AUTHENTICATED DONOR PROFILE DASHBOARD
   // =========================================================================
   return (
-    <div className="min-h-screen bg-[#faf8f5] py-10 lg:py-14">
-      <div className="container-page max-w-6xl">
+    <div className="min-h-screen w-full bg-[#faf8f5] py-6 sm:py-10 px-4 sm:px-6 lg:px-10">
+      <div className="w-full">
         {/* Top Header Card */}
         <div className="rounded-3xl bg-gradient-to-br from-navy via-navy to-ink text-white p-4.5 sm:p-8 lg:p-10 shadow-xl border border-white/10 relative overflow-hidden mb-8">
           <div className="absolute right-0 top-0 -mr-16 -mt-16 w-80 h-80 rounded-full bg-gold/10 blur-3xl pointer-events-none" />
@@ -466,7 +522,7 @@ export default function DonorProfilePage() {
                   {donor.phone && (
                     <span className="inline-flex items-center gap-1.5">
                       <span className="opacity-40 hidden xs:inline">•</span>
-                      <span className="whitespace-nowrap">{donor.phone}</span>
+                      <span className="whitespace-nowrap">{displayMobile(donor.phone)}</span>
                     </span>
                   )}
                 </div>
@@ -476,16 +532,6 @@ export default function DonorProfilePage() {
                     : "Radiant India Foundation Patron • Verified Donor Account"}
                 </p>
               </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 sm:gap-3 w-full md:w-auto pt-1 md:pt-0">
-              <button
-                type="button"
-                onClick={() => setShowLogoutConfirm(true)}
-                className="py-2 sm:py-2.5 px-3.5 sm:px-4 rounded-xl bg-white/10 hover:bg-white/20 text-white/90 hover:text-white text-xs font-semibold border border-white/15 transition cursor-pointer whitespace-nowrap w-full sm:w-auto text-center"
-              >
-                {lang === "hi" ? "लॉग आउट" : "Sign Out"}
-              </button>
             </div>
           </div>
 
@@ -498,7 +544,7 @@ export default function DonorProfilePage() {
             <div className="p-3 sm:p-4 rounded-2xl bg-white/5 border border-white/10 min-w-0">
               <p className="text-[11px] sm:text-xs text-white/70 truncate">{lang === "hi" ? "कुल दान संख्या" : "Contributions"}</p>
               <p className="text-lg sm:text-2xl font-bold text-white mt-0.5 sm:mt-1 truncate">
-                {validDonations.length} {lang === "hi" ? "रिकॉर्ड" : "Records"}
+                {totalDonationCount} {lang === "hi" ? "रिकॉर्ड" : "Records"}
               </p>
             </div>
             <div className="p-3 sm:p-4 rounded-2xl bg-white/5 border border-white/10 min-w-0">
@@ -508,19 +554,19 @@ export default function DonorProfilePage() {
               </p>
             </div>
             <div className="p-3 sm:p-4 rounded-2xl bg-white/5 border border-white/10 min-w-0">
-              <p className="text-[11px] sm:text-xs text-white/70 truncate">{lang === "hi" ? "पैन की स्थिति" : "PAN Status"}</p>
-              <p className="text-lg sm:text-2xl font-bold text-white mt-0.5 sm:mt-1 truncate">
-                {donor.pan ? (lang === "hi" ? "दर्ज है ✓" : "Recorded ✓") : (lang === "hi" ? "लंबित" : "Pending")}
+              <p className="text-[11px] sm:text-xs text-white/70 truncate">{lang === "hi" ? "80G कुल बचत" : "Total 80G Saved"}</p>
+              <p className="text-lg sm:text-2xl font-bold text-emerald-400 mt-0.5 sm:mt-1 truncate">
+                {formatINR(totalTaxSaved80g)}
               </p>
             </div>
           </div>
         </div>
 
-        {/* Two Column Layout: Profile Form & Donation History */}
-        <div className="grid gap-8 lg:grid-cols-12 items-start">
+        {/* Two Column Layout: Equal-height Profile Form & Donation History Cards */}
+        <div className="grid gap-8 lg:grid-cols-12 lg:items-stretch">
           {/* Column 1: Profile & Tax Details (5 cols) */}
-          <div className="lg:col-span-5 space-y-6">
-            <div className="rounded-3xl bg-white p-4.5 sm:p-8 shadow-sm border border-gold/20">
+          <div className="lg:col-span-5 flex flex-col">
+            <div className="flex-1 flex flex-col justify-between rounded-3xl bg-white p-4.5 sm:p-8 shadow-sm border border-gold/20">
               <div className="flex items-center gap-3 mb-6">
                 <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-cream text-gold-dark border border-gold/30 shrink-0">
                   <UserIcon className="h-5 w-5" />
@@ -537,19 +583,15 @@ export default function DonorProfilePage() {
                 </div>
               </div>
 
-              <form onSubmit={handleSaveProfile} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-navy mb-1">
-                    {lang === "hi" ? "पूरा नाम" : "Full Name"}
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editForm.name}
-                    onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))}
-                    className="w-full rounded-xl border border-rule px-3.5 py-2.5 text-sm text-navy focus:border-gold focus:outline-none bg-pearl/20"
-                  />
-                </div>
+              <form onSubmit={handleSaveProfile} noValidate className="space-y-4">
+                <NameField
+                  id="profile-name"
+                  label={lang === "hi" ? "पूरा नाम" : "Full Name"}
+                  value={editForm.name}
+                  onValueChange={(name) => setEditForm((f) => ({ ...f, name }))}
+                  labelClassName="block text-xs font-semibold uppercase tracking-wider text-navy mb-1"
+                  inputClassName="w-full rounded-xl border border-rule px-3.5 py-2.5 text-sm text-navy focus:border-gold focus:outline-none bg-pearl/20"
+                />
 
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-wider text-navy mb-1">
@@ -566,18 +608,16 @@ export default function DonorProfilePage() {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-navy mb-1">
-                    {lang === "hi" ? "मोबाइल नंबर" : "Phone Number"}
-                  </label>
-                  <input
-                    type="tel"
-                    value={editForm.phone}
-                    onChange={(e) => setEditForm((f) => ({ ...f, phone: e.target.value }))}
-                    placeholder="+91 "
-                    className="w-full rounded-xl border border-rule px-3.5 py-2.5 text-sm text-navy focus:border-gold focus:outline-none bg-pearl/20"
-                  />
-                </div>
+                <MobileField
+                  id="profile-phone"
+                  label={lang === "hi" ? "मोबाइल नंबर" : "Phone Number"}
+                  required={false}
+                  value={editForm.phone}
+                  onValueChange={(phone) => setEditForm((f) => ({ ...f, phone }))}
+                  placeholder={lang === "hi" ? "10 अंकों का मोबाइल नंबर" : "10-digit mobile number"}
+                  labelClassName="block text-xs font-semibold uppercase tracking-wider text-navy mb-1"
+                  inputClassName="w-full rounded-xl border border-rule px-3.5 py-2.5 text-sm text-navy focus:border-gold focus:outline-none bg-pearl/20"
+                />
 
                 <div>
                   <div className="flex justify-between items-center mb-1">
@@ -644,34 +684,12 @@ export default function DonorProfilePage() {
                 </button>
               </form>
             </div>
-
-            {/* Official Donation Guarantee */}
-            <div className="rounded-3xl bg-cream/70 p-5 sm:p-6 border border-gold/30">
-              <div className="flex items-start gap-3">
-                <ShieldIcon className="h-5 w-5 text-gold-dark mt-0.5 shrink-0" />
-                <div className="text-xs text-body leading-relaxed">
-                  <p className="font-bold text-navy mb-1">
-                    {lang === "hi" ? "आधिकारिक दान पावती व गारंटी" : "Official Donation Acknowledgement & Guarantee"}
-                  </p>
-                  <p>
-                    {lang === "hi" ? (
-                      <>
-                        रेडिएंट इंडिया फाउंडेशन को दिया जाने वाला समस्त आर्थिक योगदान आधिकारिक रूप से पंजीकृत है। विशिष्ट पंजीकरण सं.: <strong>AAATR9142CF20214</strong>
-                      </>
-                    ) : (
-                      <>
-                        All monetary contributions to Radiant India Foundation are officially registered. Unique Registration No: <strong>AAATR9142CF20214</strong>.
-                      </>
-                    )}
-                  </p>
-                </div>
-              </div>
-            </div>
           </div>
 
           {/* Column 2: Donation History & Receipts (7 cols) */}
-          <div className="lg:col-span-7" id="donations">
-            <div className="rounded-3xl bg-white p-4.5 sm:p-8 shadow-sm border border-gold/20">
+          <div className="lg:col-span-7 flex flex-col" id="donations">
+            <div className="flex-1 flex flex-col justify-between rounded-3xl bg-white p-4.5 sm:p-8 shadow-sm border border-gold/20">
+              <div>
               <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
                 <div className="flex items-center gap-3">
                   <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-cream text-gold-dark border border-gold/30 shrink-0">
@@ -682,9 +700,9 @@ export default function DonorProfilePage() {
                       <h2 className="text-base sm:text-lg font-bold text-navy">
                         {lang === "hi" ? "दान इतिहास व आधिकारिक रसीदें" : "Donation History & Receipts"}
                       </h2>
-                      {validDonations.length > 0 && (
+                      {totalDonationCount > 0 && (
                         <span className="text-xs bg-gold/15 text-gold-dark font-bold px-2 py-0.5 rounded-full border border-gold/30">
-                          {validDonations.length}
+                          {totalDonationCount}
                         </span>
                       )}
                     </div>
@@ -698,7 +716,7 @@ export default function DonorProfilePage() {
 
                 <button
                   type="button"
-                  onClick={() => donor && fetchProfileData(donor.email)}
+                  onClick={() => donor && fetchProfileData()}
                   disabled={refreshing}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pearl hover:bg-cream text-navy text-xs font-semibold transition cursor-pointer"
                 >
@@ -728,137 +746,54 @@ export default function DonorProfilePage() {
                 </div>
               ) : (
                 <div className="space-y-3.5">
-                  {displayedDonations.map((item) => {
-                    const prog = programmes.find((p) => p.slug === item.designation);
-                    const currentStatus = (item.status || item.payment_status || "verified").toLowerCase();
-                    const isPaid = currentStatus === "paid" || currentStatus === "verified" || currentStatus === "success";
-                    const isCancelled = currentStatus === "failed" || currentStatus === "cancelled" || currentStatus === "canceled" || currentStatus === "refunded";
-
-                    return (
-                      <div
-                        key={item.id}
-                        className={`rounded-2xl border p-3.5 sm:p-4.5 transition-all bg-white hover:shadow-md ${
-                          isCancelled ? "border-rose-200/80 bg-rose-50/15" : "border-rule/80 hover:border-gold/50"
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs font-bold text-navy bg-pearl px-2.5 py-1 rounded-lg">
-                              {item.reference}
-                            </span>
-                            <span
-                              className={`text-[11px] font-semibold px-2.5 py-0.5 rounded-full uppercase tracking-wider ${
-                                isPaid
-                                  ? "bg-emerald-100 text-emerald-800 border border-emerald-300"
-                                  : "bg-rose-100 text-rose-800 border border-rose-300"
-                              }`}
-                            >
-                              {isPaid
-                                ? (lang === "hi" ? "सत्यापित" : "VERIFIED")
-                                : (lang === "hi" ? "रद्द" : "CANCELLED")}
-                            </span>
-                          </div>
-                          <span className="text-xs text-body/60">
-                            {new Date(item.created_at).toLocaleDateString("en-IN", {
-                              day: "numeric",
-                              month: "short",
-                              year: "numeric",
-                            })}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold text-navy">
-                              {prog
-                                ? (lang === "hi" && (prog as any).title_hi ? (prog as any).title_hi : prog.title)
-                                : (lang === "hi" ? "शिक्षा कार्यक्रम (Study)" : "Education (Study)")}
-                            </p>
-                            <p className="text-xs text-body/70 mt-0.5 truncate">
-                              {lang === "hi" ? "भुगतान माध्यम: " : "Payment: "}
-                              {item.payment_mode || item.payment_method || (lang === "hi" ? "रेज़रपे ऑनलाइन" : "Razorpay Online")}
-                              {(item.razorpay_payment_id || item.transaction_id) &&
-                                ` (${item.razorpay_payment_id || item.transaction_id})`}
-                            </p>
-                          </div>
-
-                          <div className="flex items-center justify-between sm:justify-end gap-3 pt-2 sm:pt-0 border-t sm:border-t-0 border-rule/50">
-                            <span className={`text-base sm:text-lg font-bold ${isCancelled ? "text-body/60 line-through" : "text-navy"}`}>
-                              {formatINR(Number(item.amount))}
-                            </span>
-
-                            {isPaid ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  tracker.funnelStep("receipt_viewed", `Downloaded donation receipt: ${item.reference}`, 3, {
-                                    reference: item.reference,
-                                    amount: item.amount,
-                                  });
-                                  printReceipt({
-                                    reference: item.reference,
-                                    amount: Number(item.amount),
-                                    donorName: donor?.name || item.name,
-                                    donorEmail: donor?.email || item.email,
-                                    donorPhone: donor?.phone || item.phone,
-                                    pan: donor?.pan || item.pan_masked,
-                                    address: donor?.address || item.donor_address,
-                                    date: new Date(item.created_at).toLocaleDateString("en-IN"),
-                                    paymentId: item.razorpay_payment_id || item.transaction_id || item.reference,
-                                  });
-                                }}
-                                className="py-2 px-3 sm:px-3.5 rounded-xl bg-gold hover:bg-gold-light text-navy font-bold text-xs shadow-sm transition flex items-center gap-1.5 cursor-pointer shrink-0"
-                              >
-                                <ReceiptIcon className="h-3.5 w-3.5" />
-                                <span>{lang === "hi" ? "रसीद डाउनलोड" : "Download Receipt"}</span>
-                              </button>
-                            ) : (
-                              <span className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 px-3 py-1 rounded-xl">
-                                {lang === "hi" ? "भुगतान रद्द" : "Cancelled"}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {/* See All / Show Less Toggle Button */}
-                  {validDonations.length > 3 && (
-                    <div className="pt-3 mt-1 border-t border-rule/60">
-                      {!showAllDonations ? (
-                        <button
-                          type="button"
-                          onClick={() => setShowAllDonations(true)}
-                          className="w-full py-3 px-4 rounded-2xl bg-pearl hover:bg-cream border border-gold/30 text-navy font-bold text-xs sm:text-sm shadow-xs hover:shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer group"
-                        >
-                          <span>
-                            {lang === "hi"
-                              ? `सभी ${validDonations.length} दान देखें (शेष ${validDonations.length - 3} और)`
-                              : `See All ${validDonations.length} Donations (+${validDonations.length - 3} more)`}
-                          </span>
-                          <span className="text-gold-dark font-black text-sm group-hover:translate-y-0.5 transition-transform duration-200">
-                            ↓
-                          </span>
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowAllDonations(false);
-                            const el = document.getElementById("donations");
-                            if (el) el.scrollIntoView({ behavior: "smooth" });
-                          }}
-                          className="w-full py-2.5 px-4 rounded-2xl bg-pearl/60 hover:bg-cream border border-rule text-body/80 hover:text-navy font-semibold text-xs transition flex items-center justify-center gap-2 cursor-pointer"
-                        >
-                          <span>{lang === "hi" ? "कम दिखाएं (वापस समेटें)" : "Show Less (Collapse)"}</span>
-                          <span className="font-bold text-xs">↑</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
+                  {displayedDonations.map((item) => (
+                    <DonorDonationCard key={item.id} item={item} donor={donor} lang={lang} />
+                  ))}
                 </div>
               )}
+              </div>
+
+              {/* Navigate to dedicated All Donations page */}
+              {totalDonationCount > initialDonationLimit && (
+                <div className="pt-4 mt-4 border-t border-rule/60">
+                  <Link
+                    href="/profile/donations"
+                    className="w-full py-3 px-4 rounded-2xl bg-pearl hover:bg-cream border border-gold/30 text-navy font-bold text-xs sm:text-sm shadow-xs hover:shadow-md transition-all flex items-center justify-center gap-2 group"
+                  >
+                    <span>
+                      {lang === "hi"
+                        ? `सभी ${totalDonationCount} दान देखें (शेष ${totalDonationCount - initialDonationLimit} और)`
+                        : `See All ${totalDonationCount} Donations (+${totalDonationCount - initialDonationLimit} more)`}
+                    </span>
+                    <span className="text-gold-dark font-black text-sm group-hover:translate-x-0.5 transition-transform duration-200">
+                      &rarr;
+                    </span>
+                  </Link>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Full-width Official Donation Guarantee Banner below equal-height cards */}
+        <div className="rounded-3xl bg-cream/70 p-5 sm:p-6 border border-gold/30">
+          <div className="flex items-start gap-3">
+            <ShieldIcon className="h-5 w-5 text-gold-dark mt-0.5 shrink-0" />
+            <div className="text-xs text-body leading-relaxed">
+              <p className="font-bold text-navy mb-1">
+                {lang === "hi" ? "आधिकारिक दान पावती व गारंटी" : "Official Donation Acknowledgement & Guarantee"}
+              </p>
+              <p>
+                {lang === "hi" ? (
+                  <>
+                    रेडिएंट इंडिया फाउंडेशन को दिया जाने वाला समस्त आर्थिक योगदान आधिकारिक रूप से पंजीकृत है। विशिष्ट पंजीकरण सं.: <strong>{orgSettings.section_80g}</strong>
+                  </>
+                ) : (
+                  <>
+                    All monetary contributions to {orgSettings.org_name} are officially registered. Unique Registration No: <strong>{orgSettings.section_80g}</strong>.
+                  </>
+                )}
+              </p>
             </div>
           </div>
         </div>
@@ -869,13 +804,13 @@ export default function DonorProfilePage() {
       {/* ========================================================================= */}
       {receiptModal.show && receiptModal.donation && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy/70 backdrop-blur-md animate-fade-in overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-navy/70 backdrop-blur-md animate-fade-in overflow-y-auto"
           role="dialog"
           aria-modal="true"
         >
-          <div className="w-full max-w-xl rounded-3xl bg-white shadow-2xl border border-gold/40 my-8 overflow-hidden">
+          <div className="w-full max-w-xl rounded-2xl sm:rounded-3xl bg-white shadow-2xl border border-gold/40 my-4 sm:my-8 overflow-hidden">
             {/* Modal Actions Header */}
-            <div className="bg-navy px-6 py-4 flex items-center justify-between text-white print:hidden">
+            <div className="bg-navy px-4 py-3.5 sm:px-6 sm:py-4 flex flex-wrap items-center justify-between gap-2 text-white print:hidden">
               <div className="flex items-center gap-2">
                 <ShieldIcon className="h-5 w-5 text-gold-light" />
                 <span className="text-sm font-bold">
@@ -913,7 +848,7 @@ export default function DonorProfilePage() {
             </div>
 
             {/* Printable Receipt Paper */}
-            <div className="p-5 sm:p-7 bg-[#ffffff] text-navy font-sans">
+            <div className="p-3.5 sm:p-7 bg-[#ffffff] text-navy font-sans">
               {/* OUTSIDE BORDER: Centered Logo and Company Header */}
               <div className="text-center mb-4">
                 <img
@@ -925,16 +860,16 @@ export default function DonorProfilePage() {
                   }}
                 />
                 <h2 className="text-xl sm:text-2xl font-black text-navy uppercase tracking-tight leading-tight">
-                  Radiant India Foundation
+                  {orgSettings.org_name}
                 </h2>
                 <p className="text-[10.5px] font-bold text-gold-dark uppercase tracking-wider mt-0.5">
-                  Charitable Trust &amp; Welfare Society
+                  {orgSettings.org_subtitle}
                 </p>
                 <p className="text-[10px] text-body/80 mt-1">
-                  Registered Public Charitable Trust • Benipur, Darbhanga, Bihar – 847103
+                  {orgSettings.legal_form} • {orgSettings.address}
                 </p>
                 <p className="text-[9.5px] text-gold-dark font-medium mt-0.5">
-                  Trust Reg: 2014/DRB/0412 • PAN: AAATR0000K • 12A Reg: AAATR0000KE20214 • 80G Approval: AAATR0000KF20214
+                  Trust Reg: {orgSettings.registration_no} • PAN: {orgSettings.pan} • 12A Reg: {orgSettings.section_12a} • 80G Approval: {orgSettings.section_80g}
                 </p>
                 <div className="mt-2.5">
                   <span className="inline-block text-[11px] uppercase font-bold text-white bg-navy px-4 py-1 rounded tracking-wider shadow-xs">
@@ -983,7 +918,7 @@ export default function DonorProfilePage() {
                         <td className="bg-pearl/40 font-semibold p-2 text-body/80 border-r border-rule">{lang === "hi" ? "ईमेल" : "Email Address"}</td>
                         <td className="p-2 text-navy border-r border-rule">{donor?.email || receiptModal.donation.donor_email || receiptModal.donation.email || "N/A"}</td>
                         <td className="bg-pearl/40 font-semibold p-2 text-body/80 border-r border-rule">{lang === "hi" ? "मोबाइल नंबर" : "Mobile / Contact"}</td>
-                        <td className="p-2 text-navy">{donor?.phone || receiptModal.donation.donor_phone || receiptModal.donation.phone || "On File"}</td>
+                        <td className="p-2 text-navy">{displayMobile(donor?.phone || receiptModal.donation.donor_phone || receiptModal.donation.phone) || "On File"}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1065,54 +1000,6 @@ export default function DonorProfilePage() {
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================= */}
-      {/* DONOR SIGN OUT CONFIRMATION MODAL */}
-      {/* ========================================================================= */}
-      {showLogoutConfirm && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-navy/60 backdrop-blur-xs animate-fade-in"
-          role="dialog"
-          aria-modal="true"
-        >
-          <div className="w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl border border-rule/80 text-center animate-scale-in">
-            {/* Header Icon */}
-            <div className="mx-auto flex h-13 w-13 items-center justify-center rounded-2xl bg-rose-50 text-rose-600 border border-rose-100">
-              <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-              </svg>
-            </div>
-
-            <h3 className="mt-4 text-lg font-bold text-navy">
-              {lang === "hi" ? "खाते से लॉग आउट करना चाहते हैं?" : "Sign out of your account?"}
-            </h3>
-
-            <p className="mt-2 text-xs sm:text-sm text-body leading-relaxed">
-              {lang === "hi"
-                ? "क्या आप वाकई लॉग आउट करना चाहते हैं? आप किसी भी समय अपने पंजीकृत ईमेल और ओटीपी द्वारा पुनः लॉग इन कर सकते हैं।"
-                : "Are you sure you want to sign out? You can sign back in at any time with your email and OTP."}
-            </p>
-
-            <div className="mt-6 flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setShowLogoutConfirm(false)}
-                className="flex-1 py-2.5 px-4 rounded-xl border border-rule hover:border-gold/50 bg-pearl hover:bg-cream text-xs font-semibold text-navy transition cursor-pointer"
-              >
-                {lang === "hi" ? "रद्द करें" : "Cancel"}
-              </button>
-
-              <button
-                type="button"
-                onClick={confirmLogout}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-xs font-semibold text-white shadow-sm transition cursor-pointer"
-              >
-                {lang === "hi" ? "हाँ, लॉग आउट करें" : "Yes, Sign Out"}
-              </button>
             </div>
           </div>
         </div>

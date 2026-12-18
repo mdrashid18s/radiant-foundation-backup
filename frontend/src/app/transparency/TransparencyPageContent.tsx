@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { site } from "@/config/site";
+import { useSiteSettings } from "@/lib/site-settings";
 import { withBase } from "@/lib/paths";
 import { images } from "@/content/images";
 import { spending } from "@/content/organisation";
@@ -18,25 +19,26 @@ const reports = ["2025–26", "2024–25", "2023–24", "2022–23"].map((year) 
 export function TransparencyPageContent() {
   const { lang } = useLanguage();
   const reg = site.registration;
+  const settings = useSiteSettings();
 
   const registrationsEn = [
-    ["Legal form", reg.legalForm],
-    ["Registration number", reg.registrationNo],
-    ["PAN", reg.pan],
-    ["12A registration", reg.section12A],
-    ["CSR-1 registration", reg.csr1],
-    ["NGO Darpan ID", reg.darpan],
+    ["Legal form", settings.legal_form],
+    ["Registration number", settings.registration_no],
+    ["PAN", settings.pan],
+    ["12A registration", settings.section_12a],
+    ["CSR-1 registration", settings.csr1],
+    ["NGO Darpan ID", settings.darpan],
     ["Statutory auditor", reg.auditor],
     ["FCRA registration", reg.fcra || "Not registered. We accept donations from Indian citizens only."],
   ];
 
   const registrationsHi = [
-    ["कानूनी स्वरूप", reg.legalForm],
-    ["पंजीकरण संख्या", reg.registrationNo],
-    ["पैन नंबर (PAN)", reg.pan],
-    ["धारा 12A आयकर पंजीकरण", reg.section12A],
-    ["CSR-1 केंद्र सरकार पंजीकरण", reg.csr1],
-    ["नीति आयोग NGO Darpan ID", reg.darpan],
+    ["कानूनी स्वरूप", settings.legal_form],
+    ["पंजीकरण संख्या", settings.registration_no],
+    ["पैन नंबर (PAN)", settings.pan],
+    ["धारा 12A आयकर पंजीकरण", settings.section_12a],
+    ["CSR-1 केंद्र सरकार पंजीकरण", settings.csr1],
+    ["नीति आयोग NGO Darpan ID", settings.darpan],
     ["वैधानिक सीए ऑडिटर", reg.auditor],
     ["FCRA पंजीकरण", reg.fcra || "वर्तमान में केवल भारतीय नागरिकों से वैध दान स्वीकार्य।"],
   ];
@@ -82,7 +84,7 @@ export function TransparencyPageContent() {
       <Section>
         <div className="grid items-center gap-10 sm:gap-14 lg:grid-cols-2">
           <div
-            className="reveal relative mx-auto aspect-square w-full max-w-sm rounded-full"
+            className="reveal relative mx-auto aspect-square w-full max-w-[260px] sm:max-w-sm rounded-full"
             style={{ background: `conic-gradient(${stops.join(", ")})` }}
             role="img"
             aria-label={spending.split.map((s) => `${s.label} ${s.share}%`).join(", ")}
@@ -139,9 +141,9 @@ export function TransparencyPageContent() {
           </div>
           <dl className="reveal divide-y divide-rule rounded-3xl border border-rule bg-white lg:col-span-8 shadow-sm">
             {registrations.map(([k, v]) => (
-              <div key={k} className="grid gap-1 px-6 py-4 sm:grid-cols-3">
+              <div key={k} className="grid gap-1 px-4 py-3.5 sm:px-6 sm:py-4 sm:grid-cols-3">
                 <dt className="font-semibold text-navy">{k}</dt>
-                <dd className="sm:col-span-2 text-body">{v}</dd>
+                <dd className="sm:col-span-2 text-body break-words">{v}</dd>
               </div>
             ))}
           </dl>

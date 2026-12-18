@@ -1,5 +1,11 @@
-// Native <details> accordion: keyboard accessible, works without JS.
+"use client";
+
+import { useState } from "react";
+
+// Exclusive <details> accordion: opening one FAQ automatically closes any other open item.
 export function Faq({ items }: { items: { q: string; a: string }[] }) {
+  const [openIndex, setOpenIndex] = useState<number | null>(null);
+
   const jsonLd = {
     "@context": "https://schema.org",
     "@type": "FAQPage",
@@ -8,9 +14,15 @@ export function Faq({ items }: { items: { q: string; a: string }[] }) {
 
   return (
     <div className="divide-y divide-rule border-y border-rule">
-      {items.map((item) => (
-        <details key={item.q} className="group py-5">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-base font-medium text-navy sm:gap-6 sm:text-lg [&::-webkit-details-marker]:hidden">
+      {items.map((item, idx) => (
+        <details key={item.q} open={openIndex === idx} className="group py-5">
+          <summary
+            onClick={(e) => {
+              e.preventDefault();
+              setOpenIndex((prev) => (prev === idx ? null : idx));
+            }}
+            className="flex cursor-pointer list-none items-center justify-between gap-4 text-base font-medium text-navy sm:gap-6 sm:text-lg [&::-webkit-details-marker]:hidden"
+          >
             {item.q}
             <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-rule text-gold-dark transition-transform duration-200 group-open:rotate-45">
               +

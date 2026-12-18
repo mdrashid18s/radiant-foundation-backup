@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { useState, useEffect } from "react";
+import { useSearchParams } from "next/navigation";
+import { useState, useEffect, useRef } from "react";
+import { CaptchaField, type CaptchaHandle } from "@/components/CaptchaField";
+import { EmailField, MobileField, NameField } from "@/components/PersonFields";
 import {
   DESIGNATIONS,
   MIN_AMOUNT,
@@ -14,35 +16,33 @@ import {
   type DonationInput,
 } from "@/lib/donation";
 import { programmes } from "@/content/programmes";
-import { withBase } from "@/lib/paths";
-import { ngoApi, type DonorItem } from "@/lib/api-sdk";
+import { clearDonationPreset, peekDonationPreset, stashPendingDonation } from "@/lib/completed-donation";
+import { ngoApi, type CaptchaAnswer, type DonorItem } from "@/lib/api-sdk";
 import { tracker } from "@/lib/tracker";
+import { EMAIL_RE, MOBILE_RE, NAME_RE, cleanMobile, cleanName } from "@/lib/validation";
 import { useLanguage } from "@/context/LanguageContext";
 
-// Pre-selects programme and amount from links like /donate?programme=health&amount=2500.
+// Pre-selects programme from links like /donate?programme=health (chosen amount travels via sessionStorage).
 // Reads the URL in the browser, since the site is exported as static files.
 export function DonateForm() {
-  const router = useRouter();
   const params = useSearchParams();
-  const { lang, t } = useLanguage();
+  const { lang } = useLanguage();
   const initialDesignation = params.get("programme") ?? "education";
-  const amountParam = params.get("amount") ?? "";
-  const initialAmount = /^\d+$/.test(amountParam) ? Number(amountParam) : 2500;
-  const isPreset = (PRESET_AMOUNTS as readonly number[]).includes(initialAmount);
-
-  useEffect(() => {
-    tracker.funnelStep("donate_view", "Opened donation page", 1, {
-      amount: initialAmount,
-      designation: initialDesignation,
-    });
-  }, []);
+  const [designationOptions, setDesignationOptions] = useState<{ value: string; label: string; labelHi?: string }[]>([
+    { value: "education", label: "Education (Study)", labelHi: "शिक्षा कार्यक्रम (Education / Study)" },
+    { value: "health", label: "Health", labelHi: "स्वास्थ्य शिविर (Health)" },
+    { value: "livelihoods", label: "Women's Livelihoods", labelHi: "महिला आजीविका (Women's Livelihoods)" },
+    { value: "environment", label: "Environment", labelHi: "पर्यावरण व वृक्षारोपण (Environment)" },
+  ]);
+  const initialAmount = 2500;
+  const isPreset = true;
 
   const [form, setForm] = useState<DonationInput>({
     amount: initialAmount,
     designation: DESIGNATIONS.some((d) => d.value === initialDesignation) ? initialDesignation : "education",
     name: "",
     email: "",
-    phone: "+91 ",
+    phone: "",
     wants80G: true,
     pan: "",
     address: "",
@@ -51,15 +51,68 @@ export function DonateForm() {
     website: "",
   });
   const [customAmount, setCustomAmount] = useState(isPreset ? "" : String(initialAmount));
+
+  useEffect(() => {
+    tracker.funnelStep("donate_view", "Opened donation page", 1, {
+      amount: initialAmount,
+      designation: initialDesignation,
+    });
+    let mounted = true;
+    ngoApi.programs
+      .handle({ action: "list", filters: { status: "active" } })
+      .then((res) => {
+        if (!mounted || !res.success || !Array.isArray(res.data) || res.data.length === 0) return;
+        const hiLabels: Record<string, string> = {
+          education: "शिक्षा कार्यक्रम (Education / Study)",
+          health: "स्वास्थ्य शिविर (Health)",
+          livelihoods: "महिला आजीविका (Women's Livelihoods)",
+          environment: "पर्यावरण व वृक्षारोपण (Environment)",
+        };
+        const liveOpts = res.data.map((p) => ({
+          value: p.slug,
+          label: p.title,
+          labelHi: hiLabels[p.slug] || p.title,
+        }));
+        setDesignationOptions(liveOpts);
+        const wanted = params.get("programme");
+        if (wanted && liveOpts.some((o) => o.value === wanted)) {
+          setForm((prev) => ({ ...prev, designation: wanted }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Apply pre-selected amount passed via sessionStorage (keeps amount out of the URL).
+  useEffect(() => {
+    const applyTimer = setTimeout(() => {
+      const preset = peekDonationPreset();
+      if (preset) {
+        const presetMatch = (PRESET_AMOUNTS as readonly number[]).includes(preset);
+        setForm((prev) => ({ ...prev, amount: preset }));
+        setCustomAmount(presetMatch ? "" : String(preset));
+      }
+    }, 0);
+    const clearTimer = setTimeout(() => clearDonationPreset(), 1000);
+    return () => {
+      clearTimeout(applyTimer);
+      clearTimeout(clearTimer);
+    };
+  }, []);
   const [errors, setErrors] = useState<DonationErrors>({});
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState("");
+  const captcha = useRef<CaptchaHandle>(null);
 
   // Donor Account & Registration / Verification State
   const [loggedInDonor, setLoggedInDonor] = useState<DonorItem | null>(null);
   const [checkedEmail, setCheckedEmail] = useState("");
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [welcomeMessageSent, setWelcomeMessageSent] = useState(false);
+  const inFlightEmailCheckRef = useRef<{ email: string; promise: Promise<{ exists: boolean; donor?: DonorItem }> } | null>(null);
   const [existingDonorModal, setExistingDonorModal] = useState<{
     show: boolean;
     donor?: DonorItem;
@@ -79,71 +132,39 @@ export function DonateForm() {
     successMsg: "",
   });
 
-  // 3-Second Real-Time Payment Status Popup State (Compact, No-Scroll)
-  const [popup, setPopup] = useState<{
-    show: boolean;
-    type: "success" | "failed";
-    title: string;
-    message: string;
-    reference?: string;
-    amount?: number;
-    paymentId?: string;
-    programme?: string;
-    countdown: number;
-  }>({
-    show: false,
-    type: "success",
-    title: "",
-    message: "",
-    countdown: 3,
-  });
-
-  // Countdown timer for 5-second popup
+  // Coming back from the full-page checkout with the browser's Back button restores this page
+  // exactly as it was left, so make the button usable again.
   useEffect(() => {
-    if (!popup.show) return;
+    const onPageShow = (e: PageTransitionEvent) => e.persisted && setSubmitting(false);
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
 
-    if (popup.countdown <= 0) {
-      if (popup.type === "success" && popup.reference) {
-        const query = new URLSearchParams({
-          ref: popup.reference,
-          amount: String(form.amount),
-          status: "paid",
-        });
-        router.push(`/donate/thank-you/?${query}`);
-      } else {
-        setPopup((p) => ({ ...p, show: false }));
-      }
-      return;
-    }
-
+  // Pre-fill existing donor details if previously logged in with verified token
+  useEffect(() => {
     const timer = setTimeout(() => {
-      setPopup((p) => ({ ...p, countdown: p.countdown - 1 }));
-    }, 1000);
-
-    return () => clearTimeout(timer);
-  }, [popup.show, popup.countdown, popup.type, popup.reference, form.amount, router]);
-
-  // Pre-fill existing donor details if previously logged in
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem("ngo_donor");
-      if (raw) {
-        const donor = JSON.parse(raw);
-        if (donor && donor.email) {
-          setLoggedInDonor(donor);
-          setCheckedEmail(donor.email);
-          setForm((prev) => ({
-            ...prev,
-            email: prev.email || donor.email,
-            name: prev.name || donor.name || "",
-            phone: prev.phone && prev.phone !== "+91 " ? prev.phone : (donor.phone || "+91 "),
-            pan: prev.pan || donor.pan || "",
-            address: prev.address || donor.address || "",
-            wants80G: donor.pan ? true : prev.wants80G,
-          }));
+      try {
+        const token = localStorage.getItem("ngo_donor_token");
+        const raw = localStorage.getItem("ngo_donor");
+        if (raw && token) {
+          const donor = JSON.parse(raw) as DonorItem;
+          if (donor && donor.email) {
+            setLoggedInDonor(donor);
+            setCheckedEmail(donor.email);
+            setForm((prev) => ({
+              ...prev,
+              email: prev.email || donor.email,
+              name: prev.name || cleanName(donor.name ?? ""),
+              phone: prev.phone || cleanMobile(donor.phone ?? ""),
+              pan: prev.pan || donor.pan || "",
+              address: prev.address || donor.address || "",
+              wants80G: donor.pan ? true : prev.wants80G,
+            }));
+          }
         }
-      }
-    } catch {}
+      } catch {}
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   function update<K extends keyof DonationInput>(key: K, value: DonationInput[K]) {
@@ -154,79 +175,96 @@ export function DonateForm() {
 
   // Validate a single field when the user leaves it, never on every keystroke.
   function validateField(key: keyof DonationInput) {
-    const msg = validateDonation(form)[key];
+    const validSlugs = designationOptions.map((o) => o.value);
+    const msg = validateDonation(form, lang, validSlugs)[key];
     setErrors((e) => ({ ...e, [key]: msg }));
   }
 
   // Core Email Verification & Welcome Dispatcher
   async function checkEmailStatus(emailToTest: string, autoPrompt = true): Promise<{ exists: boolean; donor?: DonorItem }> {
-    const email = emailToTest.trim();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return { exists: false };
-    if (loggedInDonor?.email && email.toLowerCase() === loggedInDonor.email.toLowerCase()) {
+    const email = emailToTest.trim().toLowerCase();
+    if (!EMAIL_RE.test(email)) return { exists: false };
+    if (loggedInDonor?.email && email === loggedInDonor.email.toLowerCase()) {
       return { exists: true, donor: loggedInDonor };
     }
+    if (inFlightEmailCheckRef.current?.email === email) {
+      return inFlightEmailCheckRef.current.promise;
+    }
 
-    setCheckingEmail(true);
-    try {
-      tracker.identify({ email, name: form.name, phone: form.phone });
-      tracker.funnelStep("donate_email_entered", `Entered email: ${email}`, 2, { email, amount: form.amount });
+    const run = async (): Promise<{ exists: boolean; donor?: DonorItem }> => {
+      setCheckingEmail(true);
+      try {
+        tracker.identify({ email, name: form.name, phone: form.phone });
+        tracker.funnelStep("donate_email_entered", `Entered email: ${email}`, 2, { email, amount: form.amount });
 
-      const res = await ngoApi.donors.checkEmail(email);
-      setCheckedEmail(email);
+        const res = await ngoApi.donors.checkEmail(email);
+        setCheckedEmail(email);
 
-      const exists = Boolean(res.data?.exists ?? (res as any).exists);
-      const donorData = res.data?.donor ?? (res as any).donor;
+        const extra = res as unknown as { exists?: boolean; donor?: DonorItem };
+        const nested = res.data as { exists?: boolean; donor?: DonorItem } | undefined;
+        const exists = Boolean(nested?.exists ?? extra.exists);
+        const donorData = nested?.donor ?? extra.donor;
 
-      if (res.success && exists) {
-        tracker.funnelStep("existing_donor_detected", "Existing registered account found", 2, {
-          email,
-          donor_name: donorData?.name,
-        });
-
-        if (autoPrompt) {
-          setExistingDonorModal({
-            show: true,
-            donor: donorData,
-            step: "ask",
-            otp: "",
-            sendingOtp: false,
-            verifyingOtp: false,
-            error: "",
-            successMsg: "",
+        if (res.success && exists) {
+          tracker.funnelStep("existing_donor_detected", "Existing registered account found", 2, {
+            email,
+            donor_name: donorData?.name,
           });
-        }
-        return { exists: true, donor: donorData };
-      } else if (res.success && !exists) {
-        tracker.funnelStep("welcome_email_sent", "First-time visitor welcome email dispatched", 2, { email });
 
-        // First-time donor! Dispatch welcome email immediately
-        if (!welcomeMessageSent && !loggedInDonor) {
-          try {
-            await ngoApi.donors.sendWelcome({
-              email: email,
-              name: form.name || "Valued Supporter",
-              phone: form.phone && form.phone !== "+91 " ? form.phone : undefined,
+          if (autoPrompt) {
+            setExistingDonorModal({
+              show: true,
+              donor: donorData,
+              step: "ask",
+              otp: "",
+              sendingOtp: false,
+              verifyingOtp: false,
+              error: "",
+              successMsg: "",
             });
-            setWelcomeMessageSent(true);
-          } catch (mErr) {
-            console.error("Welcome email delivery failed", mErr);
           }
+          return { exists: true, donor: donorData };
+        } else if (res.success && !exists) {
+          tracker.funnelStep("welcome_email_sent", "First-time visitor welcome email dispatched", 2, { email });
+
+          // First-time donor! Dispatch welcome email once per session/email
+          if (!welcomeMessageSent && !loggedInDonor) {
+            try {
+              const welcomeRes = await ngoApi.donors.sendWelcome({
+                email: email,
+                name: NAME_RE.test(form.name.trim()) ? form.name.trim() : undefined,
+                phone: MOBILE_RE.test(form.phone) ? form.phone : undefined,
+              });
+              if (welcomeRes.success) {
+                setWelcomeMessageSent(true);
+              }
+            } catch (mErr) {
+              console.error("Welcome email delivery failed", mErr);
+            }
+          }
+          return { exists: false };
         }
         return { exists: false };
+      } catch (err) {
+        console.error("Donor email verification check error", err);
+        return { exists: false };
+      } finally {
+        setCheckingEmail(false);
+        if (inFlightEmailCheckRef.current?.email === email) {
+          inFlightEmailCheckRef.current = null;
+        }
       }
-      return { exists: false };
-    } catch (err) {
-      console.error("Donor email verification check error", err);
-      return { exists: false };
-    } finally {
-      setCheckingEmail(false);
-    }
+    };
+
+    const promise = run();
+    inFlightEmailCheckRef.current = { email, promise };
+    return promise;
   }
 
   // Auto-check with 700ms debounce when user types valid email
   useEffect(() => {
     const email = form.email.trim();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return;
+    if (!EMAIL_RE.test(email)) return;
     if (email.toLowerCase() === checkedEmail.toLowerCase()) return;
     if (loggedInDonor?.email && email.toLowerCase() === loggedInDonor.email.toLowerCase()) return;
 
@@ -235,13 +273,13 @@ export function DonateForm() {
     }, 700);
 
     return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [form.email, checkedEmail, loggedInDonor]);
 
   // Check email on blur
   async function handleEmailBlur() {
-    validateField("email");
     const email = form.email.trim();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return;
+    if (!EMAIL_RE.test(email)) return;
     if (email.toLowerCase() === checkedEmail.toLowerCase() && existingDonorModal.show) return;
     if (loggedInDonor?.email && email.toLowerCase() === loggedInDonor.email.toLowerCase()) return;
 
@@ -254,7 +292,6 @@ export function DonateForm() {
     try {
       const res = await ngoApi.donors.sendOtp({
         email: form.email,
-        name: existingDonorModal.donor?.name || form.name,
       });
       if (res.success) {
         setExistingDonorModal((prev) => ({
@@ -289,7 +326,9 @@ export function DonateForm() {
         email: form.email,
         otp: existingDonorModal.otp,
       });
-      const donor = res.data?.donor ?? (res as any).donor;
+      const resData = res.data as { donor?: DonorItem; token?: string } | undefined;
+      const resExtra = res as unknown as { donor?: DonorItem; token?: string };
+      const donor = resData?.donor ?? resExtra.donor;
       if (res.success && donor) {
         tracker.identify({ email: donor.email, name: donor.name || undefined, phone: donor.phone || undefined });
         tracker.funnelStep("otp_verified_success", "Identity verified via OTP; profile loaded", 3, {
@@ -298,6 +337,10 @@ export function DonateForm() {
         }, "success");
 
         try {
+          const token = resData?.token ?? resExtra.token;
+          if (token) {
+            localStorage.setItem("ngo_donor_token", token);
+          }
           localStorage.setItem("ngo_donor", JSON.stringify(donor));
           window.dispatchEvent(new Event("ngo_donor_updated"));
         } catch {}
@@ -305,8 +348,8 @@ export function DonateForm() {
         setLoggedInDonor(donor);
         const updatedForm = {
           ...form,
-          name: donor.name || form.name,
-          phone: donor.phone && donor.phone !== "+91 " ? donor.phone : form.phone,
+          name: cleanName(donor.name ?? "") || form.name,
+          phone: cleanMobile(donor.phone ?? "") || form.phone,
           pan: donor.pan || form.pan,
           address: donor.address || form.address,
           wants80G: donor.pan ? true : form.wants80G,
@@ -359,296 +402,95 @@ export function DonateForm() {
     });
   }
 
-  // Dynamically load Razorpay SDK script
-  function loadRazorpayScript(): Promise<boolean> {
+  // Dynamically load Cashfree JS SDK v3
+  function loadCashfreeScript(): Promise<boolean> {
     return new Promise((resolve) => {
       if (typeof window === "undefined") return resolve(false);
-      if ((window as any).Razorpay) return resolve(true);
+      const win = window as unknown as { Cashfree?: unknown };
+      if (win.Cashfree) return resolve(true);
       const script = document.createElement("script");
-      script.src = "https://checkout.razorpay.com/v1/checkout.js";
+      script.src = "https://sdk.cashfree.com/js/v3/cashfree.js";
       script.onload = () => resolve(true);
       script.onerror = () => resolve(false);
       document.body.appendChild(script);
     });
   }
 
-  // Broadcast donation to real-time recent donation ticker / toast
-  function broadcastNewDonation(details: {
-    name: string;
-    amount: number;
-    designation: string;
-    address?: string;
-    wants80G?: boolean;
-  }) {
-    try {
-      const rawName = (details.name || "Supporter").trim();
-      const displayName = rawName;
-
-      let city = "Darbhanga";
-      if (details.address) {
-        const addrParts = details.address.split(",").map((s) => s.trim()).filter(Boolean);
-        if (addrParts.length >= 2) {
-          city = addrParts[addrParts.length - 2];
-        } else if (addrParts.length === 1) {
-          city = addrParts[0];
-        }
-      }
-
-      const causeTitles: Record<string, { en: string; hi: string }> = {
-        education: { en: "Children's Education & Books", hi: "बच्चों की शिक्षा एवं किताबें" },
-        health: { en: "Rural Health Camp & Medicines", hi: "ग्रामीण स्वास्थ्य शिविर एवं दवाएं" },
-        livelihoods: { en: "Women's Tailoring & Livelihoods", hi: "महिला सिलाई एवं आजीविका" },
-        environment: { en: "Village Tree Plantation & Water", hi: "वृक्षारोपण एवं जल संरक्षण" },
-        general: { en: "Community Welfare Fund", hi: "सामुदायिक कल्याण कोष" },
-      };
-
-      const cause = causeTitles[details.designation] || causeTitles.general;
-
-      const item = {
-        id: Date.now(),
-        name: displayName,
-        city,
-        amount: Number(details.amount),
-        causeEn: cause.en,
-        causeHi: cause.hi,
-        timeEn: "Just now",
-        timeHi: "अभी-अभी",
-        wants_80g: Boolean(details.wants80G),
-        created_at: new Date().toISOString(),
-      };
-
-      try {
-        const raw = localStorage.getItem("ngo_recent_donations");
-        const list = raw ? JSON.parse(raw) : [];
-        const updated = [item, ...list.filter((x: any) => x.name !== item.name || x.amount !== item.amount)].slice(0, 10);
-        localStorage.setItem("ngo_recent_donations", JSON.stringify(updated));
-      } catch {}
-
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("ngo_donation_completed", { detail: item }));
-      }
-    } catch (err) {
-      console.error("Error broadcasting donation:", err);
-    }
-  }
-
-  // Unified Razorpay Checkout Execution
-  async function executeRazorpayPayment(customFormData?: DonationInput) {
-    const currentForm = customFormData || form;
+  // Unified Cashfree Checkout Execution (Sandbox / Production via backend config)
+  async function executeCashfreePayment(solved: CaptchaAnswer) {
+    const currentForm = form;
     setSubmitting(true);
+    setServerError("");
     const reference = newReference();
 
     try {
-      // 1. Create Razorpay order on Laravel API backend
-      let keyId = process.env.NEXT_PUBLIC_RAZORPAY_KEY || "";
-      let orderId = "";
+      // 1. Create Cashfree order & payment_session_id on Laravel API backend
+      const orderRes = await ngoApi.donations.handle({
+        action: "cashfree_order",
+        payload: { ...currentForm, reference, ...solved },
+      });
+      captcha.current?.settle(orderRes);
 
-      try {
-        const orderRes = await ngoApi.donations.handle({
-          action: "razorpay_order",
-          payload: { ...currentForm, reference },
-        });
+      type CashfreeOrderPayload = {
+        payment_session_id?: string;
+        order_id?: string;
+        env?: string;
+        return_url?: string;
+      };
+      const orderData = (orderRes.data ?? orderRes) as CashfreeOrderPayload;
+      const paymentSessionId: string = orderData?.payment_session_id || "";
+      const orderId: string = orderData?.order_id || "";
+      const cashfreeEnv: "sandbox" | "production" =
+        orderData?.env === "production" || process.env.NEXT_PUBLIC_CASHFREE_ENV === "production"
+          ? "production"
+          : "sandbox";
 
-        if (orderRes.success && orderRes.data) {
-          keyId = orderRes.data.key || keyId;
-          orderId = orderRes.data.order_id || "";
-          // Immediately broadcast new donation so it appears on the live ticker without waiting!
-          broadcastNewDonation({
-            name: currentForm.name,
-            amount: currentForm.amount,
-            designation: currentForm.designation,
-            address: currentForm.address,
-            wants80G: currentForm.wants80G,
-          });
+      if (!orderRes.success || !paymentSessionId) {
+        if (!orderRes.errors?.captcha) {
+          setServerError(orderRes.message || "Unable to initialize Cashfree payment session. Please try again.");
         }
-      } catch {
-        // Fallback to client integration if backend order sync is delayed
-      }
-
-      // 2. Load Razorpay Checkout Script
-      const scriptLoaded = await loadRazorpayScript();
-
-      if (!scriptLoaded || typeof window === "undefined" || !(window as any).Razorpay) {
-        broadcastNewDonation({
-          name: currentForm.name,
-          amount: currentForm.amount,
-          designation: currentForm.designation,
-          address: currentForm.address,
-          wants80G: currentForm.wants80G,
-        });
-        setPopup({
-          show: true,
-          type: "success",
-          title: "Contribution Registered!",
-          message: `Your donation of ₹${currentForm.amount.toLocaleString("en-IN")} has been registered. Reference: ${reference}.`,
-          reference,
-          countdown: 3,
-        });
         setSubmitting(false);
         return;
       }
 
-      // 3. Track & Launch Official Razorpay Standard Checkout
-      tracker.funnelStep("payment_initiated", `Razorpay checkout window launched for ₹${currentForm.amount}`, 4, {
+      // 2. Load Cashfree JS SDK v3
+      const scriptLoaded = await loadCashfreeScript();
+      type CashfreeSdkFactory = (opts: { mode: string }) => {
+        checkout: (opts: { paymentSessionId: string; redirectTarget: string; returnUrl: string }) => Promise<{ redirect?: boolean } | undefined>;
+      };
+      const cashfreeFactory = (window as unknown as { Cashfree?: CashfreeSdkFactory }).Cashfree;
+      if (!scriptLoaded || typeof window === "undefined" || !cashfreeFactory) {
+        setServerError("Unable to load Cashfree Checkout SDK. Please check your internet connection and retry.");
+        setSubmitting(false);
+        return;
+      }
+
+      // 3. Track & launch Cashfree checkout
+      tracker.funnelStep("payment_initiated", `Cashfree checkout window launched for ₹${currentForm.amount}`, 4, {
         amount: currentForm.amount,
         designation: currentForm.designation,
         reference,
+        order_id: orderId,
         name: currentForm.name,
         email: currentForm.email,
       });
 
-      const options = {
-        key: keyId,
-        amount: currentForm.amount * 100, // paise
-        currency: "INR",
-        name: "Radiant India Foundation",
-        description: `Donation towards ${currentForm.designation.toUpperCase()} Programme`,
-        image: "https://areezsoftware.com/ngo/icon.png",
-        order_id: orderId || undefined,
-        prefill: {
-          name: currentForm.name,
-          email: currentForm.email,
-          contact: currentForm.phone,
-        },
-        theme: {
-          color: "#0b1b3a",
-        },
-        handler: function (response: any) {
-          tracker.funnelStep("payment_success", `Payment verified successfully: ₹${currentForm.amount}`, 5, {
-            amount: currentForm.amount,
-            designation: currentForm.designation,
-            reference,
-            payment_id: response.razorpay_payment_id,
-          }, "success");
-
-          // INSTANT 3-SECOND POPUP (no waiting for background network/email calls)
-          setPopup({
-            show: true,
-            type: "success",
-            title: "Payment Successful!",
-            message: `Thank you, ${(currentForm.name || "Donor").split(" ")[0]}! ₹${Number(currentForm.amount).toLocaleString("en-IN")} received successfully. Receipt sent to your email.`,
-            reference: reference,
-            amount: currentForm.amount,
-            paymentId: response.razorpay_payment_id,
-            programme: currentForm.designation,
-            countdown: 3,
-          });
-          broadcastNewDonation({
-            name: currentForm.name,
-            amount: currentForm.amount,
-            designation: currentForm.designation,
-            address: currentForm.address,
-            wants80G: currentForm.wants80G,
-          });
-
-          // Save local session immediately
-          try {
-            const raw = localStorage.getItem("ngo_donor");
-            const cur = raw ? JSON.parse(raw) : {};
-            const donorObj = {
-              ...cur,
-              name: currentForm.name || cur.name,
-              email: currentForm.email || cur.email,
-              phone: currentForm.phone || cur.phone,
-              pan: currentForm.pan || cur.pan,
-              address: currentForm.address || cur.address,
-            };
-            localStorage.setItem("ngo_donor", JSON.stringify(donorObj));
-            window.dispatchEvent(new Event("ngo_donor_updated"));
-          } catch {}
-
-          // Background verification & welcome email (non-blocking)
-          (async () => {
-            try {
-              await ngoApi.donations.handle({
-                action: "razorpay_verify",
-                razorpayData: {
-                  reference: reference,
-                  razorpay_payment_id: response.razorpay_payment_id,
-                  razorpay_order_id: response.razorpay_order_id,
-                  razorpay_signature: response.razorpay_signature,
-                },
-              });
-            } catch {}
-
-            if (!welcomeMessageSent && !loggedInDonor) {
-              try {
-                await ngoApi.donors.sendWelcome({
-                  email: currentForm.email,
-                  name: currentForm.name,
-                  phone: currentForm.phone,
-                });
-                setWelcomeMessageSent(true);
-              } catch {}
-            }
-          })();
-        },
-        modal: {
-          ondismiss: function () {
-            // Track Drop-off
-            tracker.dropOff("payment_dismissed", "User dismissed Razorpay checkout window", "Checkout closed before payment (Drop-off)", {
-              amount: currentForm.amount,
-              designation: currentForm.designation,
-              reference,
-              email: currentForm.email,
-            });
-
-            // Instant 3-Second Cancelled Popup
-            setPopup({
-              show: true,
-              type: "failed",
-              title: "Payment Cancelled",
-              message: "Checkout was closed. No funds were debited from your account.",
-              amount: currentForm.amount,
-              programme: currentForm.designation,
-              countdown: 3,
-            });
-            setSubmitting(false);
-          },
-        },
-      };
-
-      const rzp = new (window as any).Razorpay(options);
-      rzp.on("payment.failed", function (response: any) {
-        tracker.funnelStep("payment_failed", `Payment failed: ${response.error?.description || "Transaction failed"}`, 4, {
-          error_code: response.error?.code,
-          error_description: response.error?.description,
-          error_source: response.error?.source,
-          error_step: response.error?.step,
-          error_reason: response.error?.reason,
-          amount: currentForm.amount,
-          reference,
-        }, "failed", response.error?.description);
-
-        // Instant 3-Second Failed Popup
-        setPopup({
-          show: true,
-          type: "failed",
-          title: "Payment Failed",
-          message: response.error?.description || "Transaction was declined by bank. No funds debited.",
-          amount: currentForm.amount,
-          programme: currentForm.designation,
-          countdown: 3,
-        });
-        setSubmitting(false);
-
-        // Report failure in background
-        ngoApi.donations.handle({
-          action: "payment_failed",
-          failureData: {
-            reference: reference,
-            error_code: response.error?.code || "PAYMENT_FAILED",
-            error_description: response.error?.description || "Bank declined or transaction failed",
-            error_source: response.error?.source,
-            error_step: response.error?.step,
-            error_reason: response.error?.reason,
-          },
-        }).catch(() => {});
+      const cashfree = cashfreeFactory({ mode: cashfreeEnv });
+      // Full page on every screen: Cashfree's modal opens the bank/OTP page in a separate browser window,
+      // and its iframe can render at the wrong size on phones. The donor returns to the thank-you page
+      // (CASHFREE_RETURN_URL in the API's .env), which checks the payment with our backend.
+      await stashPendingDonation(reference, currentForm);
+      const returnUrl: string = orderData.return_url || "";
+      const result = await cashfree.checkout({
+        paymentSessionId,
+        redirectTarget: "_self",
+        returnUrl,
       });
 
-      rzp.open();
-    } catch (err: any) {
-      setServerError(err.message || "Unable to initiate payment gateway.");
+      // Some in-app browsers get an iframe instead of a redirect, and it closes back onto this page.
+      if (!result?.redirect && returnUrl) window.location.assign(returnUrl);
+    } catch (err: unknown) {
+      setServerError(err instanceof Error ? err.message : "Unable to initiate payment gateway.");
       setSubmitting(false);
     }
   }
@@ -656,7 +498,7 @@ export function DonateForm() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setServerError("");
-    const found = validateDonation(form);
+    const found = validateDonation(form, lang, designationOptions.map((o) => o.value));
     setErrors(found);
     const firstKey = Object.keys(found)[0];
     if (firstKey) {
@@ -664,8 +506,15 @@ export function DonateForm() {
       return;
     }
 
-    // Safety Check: If email is registered and donor is NOT logged in yet, prompt OTP modal first!
-    if (form.email && (!loggedInDonor || loggedInDonor.email.toLowerCase() !== form.email.toLowerCase())) {
+    const solved = captcha.current?.read();
+    if (!solved) return;
+
+    // Safety Check: If email is an established registered donor and NOT logged in yet, prompt OTP modal first!
+    if (
+      form.email &&
+      !welcomeMessageSent &&
+      (!loggedInDonor || loggedInDonor.email.toLowerCase() !== form.email.toLowerCase())
+    ) {
       setCheckingEmail(true);
       try {
         const check = await checkEmailStatus(form.email, false);
@@ -691,7 +540,7 @@ export function DonateForm() {
     }
 
     // New donor or already verified donor: Proceed to Payment!
-    await executeRazorpayPayment();
+    await executeCashfreePayment(solved);
   }
 
   const amountLabel = form.amount >= MIN_AMOUNT ? formatINR(form.amount) : "";
@@ -811,13 +660,10 @@ export function DonateForm() {
             value={form.designation}
             onChange={(e) => update("designation", e.target.value)}
           >
-            {[
-              { value: "education", label: lang === "hi" ? "शिक्षा कार्यक्रम (Education / Study)" : "Education (Study)" },
-              { value: "health", label: lang === "hi" ? "स्वास्थ्य शिविर (Health)" : "Health" },
-              { value: "livelihoods", label: lang === "hi" ? "महिला आजीविका (Women's Livelihoods)" : "Women's Livelihoods" },
-              { value: "environment", label: lang === "hi" ? "पर्यावरण व वृक्षारोपण (Environment)" : "Environment" },
-            ].map((d) => (
-              <option key={d.value} value={d.value}>{d.label}</option>
+            {designationOptions.map((d) => (
+              <option key={d.value} value={d.value}>
+                {lang === "hi" ? (d.labelHi || d.label) : d.label}
+              </option>
             ))}
           </select>
         </div>
@@ -828,40 +674,32 @@ export function DonateForm() {
           {lang === "hi" ? "2. आपका विवरण" : "2. Your details"}
         </legend>
         <div className="mt-5 grid gap-5 sm:grid-cols-2">
-          <Field id="name" label={lang === "hi" ? "पूरा नाम" : "Full name"} error={errors.name} className="sm:col-span-2">
-            <input
-              id="donate-name"
-              autoComplete="name"
-              className="field-input"
-              value={form.name}
-              aria-invalid={Boolean(errors.name)}
-              aria-describedby={errors.name ? "err-name" : undefined}
-              onChange={(e) => update("name", e.target.value)}
-              onBlur={() => validateField("name")}
-            />
-          </Field>
-          <Field id="email" label={lang === "hi" ? "ईमेल पता (रसीद प्राप्त करने हेतु)" : "Email (for your receipt)"} error={errors.email}>
-            <div className="relative">
-              <input
-                id="donate-email"
-                type="email"
-                autoComplete="email"
-                className="field-input pr-10"
-                value={form.email}
-                aria-invalid={Boolean(errors.email)}
-                aria-describedby={errors.email ? "err-email" : undefined}
-                onChange={(e) => {
-                  update("email", e.target.value);
-                  setWelcomeMessageSent(false);
-                }}
-                onBlur={handleEmailBlur}
-              />
-              {checkingEmail && (
+          <NameField
+            id="donate-name"
+            className="sm:col-span-2"
+            label={lang === "hi" ? "पूरा नाम" : "Full name"}
+            value={form.name}
+            onValueChange={(v) => update("name", v)}
+            error={errors.name}
+          />
+          <div>
+            <EmailField
+              id="donate-email"
+              label={lang === "hi" ? "ईमेल पता (रसीद प्राप्त करने हेतु)" : "Email (for your receipt)"}
+              inputClassName="field-input pr-10"
+              value={form.email}
+              onValueChange={(v) => {
+                update("email", v);
+                setWelcomeMessageSent(false);
+              }}
+              onBlur={handleEmailBlur}
+              error={errors.email}
+              trailing={checkingEmail && (
                 <div className="absolute right-3 top-1/2 -translate-y-1/2">
                   <div className="h-4 w-4 animate-spin rounded-full border-2 border-gold-dark border-t-transparent" />
                 </div>
               )}
-            </div>
+            />
             {welcomeMessageSent && (
               <div className="mt-2.5 flex items-start gap-2.5 rounded-xl bg-gold/10 p-3 text-xs text-navy border border-gold/30 animate-fade-in">
                 <span className="text-base leading-none">✨</span>
@@ -875,20 +713,14 @@ export function DonateForm() {
                 </div>
               </div>
             )}
-          </Field>
-          <Field id="phone" label={lang === "hi" ? "मोबाइल नंबर" : "Phone"} error={errors.phone}>
-            <input
-              id="donate-phone"
-              type="tel"
-              autoComplete="tel"
-              className="field-input"
-              value={form.phone}
-              aria-invalid={Boolean(errors.phone)}
-              aria-describedby={errors.phone ? "err-phone" : undefined}
-              onChange={(e) => update("phone", e.target.value)}
-              onBlur={() => validateField("phone")}
-            />
-          </Field>
+          </div>
+          <MobileField
+            id="donate-phone"
+            label={lang === "hi" ? "मोबाइल नंबर" : "Phone"}
+            value={form.phone}
+            onValueChange={(v) => update("phone", v)}
+            error={errors.phone}
+          />
         </div>
 
         <Checkbox
@@ -957,11 +789,14 @@ export function DonateForm() {
         {serverError && (
           <p className="field-error mb-4" role="alert">{serverError}</p>
         )}
-        <button type="submit" className="btn-primary w-full text-base sm:w-auto" disabled={submitting}>
-          {submitting
-            ? (lang === "hi" ? "प्रक्रिया जारी है…" : "Sending…")
-            : (lang === "hi" ? `${amountLabel} दान करें` : `Donate ${amountLabel}`)}
-        </button>
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-start">
+          <CaptchaField ref={captcha} className="w-full sm:w-[21rem]" />
+          <button type="submit" className="btn-primary min-h-12 w-full text-base sm:w-auto" disabled={submitting}>
+            {submitting
+              ? (lang === "hi" ? "प्रक्रिया जारी है…" : "Sending…")
+              : (lang === "hi" ? `${amountLabel} दान करें` : `Donate ${amountLabel}`)}
+          </button>
+        </div>
         <p className="mt-4 text-sm text-body">
           {lang === "hi" ? (
             <>
@@ -978,95 +813,6 @@ export function DonateForm() {
           )}
         </p>
       </div>
-
-      {/* Compact 3-Second Real-Time Payment Status Popup (Success & Failed - No Scroll) */}
-      {popup.show && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-fade-in">
-          <div
-            className={`relative w-full max-w-sm rounded-2xl p-5 sm:p-6 shadow-2xl border text-center transition-all bg-white ${
-              popup.type === "success"
-                ? "border-emerald-500 shadow-emerald-950/20"
-                : "border-rose-500 shadow-rose-950/20"
-            }`}
-          >
-            {/* Top Close Button */}
-            <button
-              type="button"
-              onClick={() => {
-                if (popup.type === "success" && popup.reference) {
-                  const query = new URLSearchParams({
-                    ref: popup.reference,
-                    amount: String(form.amount),
-                    status: "paid",
-                  });
-                  router.push(`/donate/thank-you/?${query}`);
-                } else {
-                  setPopup((p) => ({ ...p, show: false }));
-                }
-              }}
-              className="absolute top-3 right-3 text-gray-400 hover:text-gray-700 text-base w-7 h-7 rounded-full flex items-center justify-center hover:bg-gray-100 transition cursor-pointer"
-              aria-label="Close"
-            >
-              ✕
-            </button>
-
-            {/* Compact Icon */}
-            <div className="mx-auto mb-3 flex items-center justify-center">
-              {popup.type === "success" ? (
-                <div className="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center shadow-inner">
-                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M5 13l4 4L19 7" />
-                  </svg>
-                </div>
-              ) : (
-                <div className="w-12 h-12 rounded-full bg-rose-100 text-rose-600 flex items-center justify-center shadow-inner">
-                  <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2.5" d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </div>
-              )}
-            </div>
-
-            {/* Title & Short Message */}
-            <h3
-              className={`text-lg font-bold tracking-tight ${
-                popup.type === "success" ? "text-emerald-950" : "text-rose-950"
-              }`}
-            >
-              {popup.title}
-            </h3>
-
-            <p className="mt-1 text-xs sm:text-sm text-body/80 leading-relaxed max-w-xs mx-auto">
-              {popup.message}
-            </p>
-
-            {/* Reference & Amount Badge for Success */}
-            {popup.type === "success" && popup.reference && (
-              <div className="mt-3 inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-medium text-emerald-800 border border-emerald-200">
-                <span>Ref: <strong className="font-mono">{popup.reference}</strong></span>
-                <span>•</span>
-                <span>₹{Number(popup.amount || form.amount).toLocaleString("en-IN")}</span>
-              </div>
-            )}
-
-            {/* 3-Second Progress Bar */}
-            <div className="mt-4 pt-1">
-              <div className="h-1.5 w-full bg-gray-100 rounded-full overflow-hidden">
-                <div
-                  className={`h-full transition-all duration-1000 ease-linear rounded-full ${
-                    popup.type === "success" ? "bg-emerald-500" : "bg-rose-500"
-                  }`}
-                  style={{ width: `${(popup.countdown / 3) * 100}%` }}
-                />
-              </div>
-              <p className="mt-1.5 text-[11px] text-gray-400">
-                {popup.type === "success" ? "Redirecting in " : "Closing in "}
-                <span className="font-semibold text-gray-600">{popup.countdown}s</span>
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Registered Donor Found / OTP Verification Modal */}
       {existingDonorModal.show && (

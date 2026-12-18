@@ -1,3 +1,6 @@
+import { displayMobile } from "@/lib/validation";
+import { getSiteSettingsSync } from "@/lib/site-settings";
+
 export interface ReceiptData {
   reference: string;
   amount: number;
@@ -63,6 +66,16 @@ export function numberToWordsINR(amount: number): string {
   return "INR " + result.trim() + " Only";
 }
 
+/** Escape untrusted text before interpolating into printable HTML. */
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 /**
  * Clean Single-Page A4 Receipt Printing Utility.
  * Logo and Company header are centered outside the border.
@@ -71,12 +84,14 @@ export function numberToWordsINR(amount: number): string {
 export function printReceipt(data: ReceiptData) {
   if (typeof window === "undefined") return;
 
-  const formattedAmount = Number(data.amount || 0).toLocaleString("en-IN", {
+  const safeAmount = Number.isFinite(Number(data.amount)) && Number(data.amount) > 0 ? Number(data.amount) : 0;
+
+  const formattedAmount = safeAmount.toLocaleString("en-IN", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 
-  const amountInWords = numberToWordsINR(Number(data.amount || 0));
+  const amountInWords = numberToWordsINR(safeAmount);
 
   const dateStr =
     data.date ||
@@ -91,11 +106,34 @@ export function printReceipt(data: ReceiptData) {
       ? `${window.location.origin}${window.location.pathname.startsWith("/ngo") ? "/ngo/logo.png" : "/logo.png"}`
       : "/logo.png";
 
+  const org = getSiteSettingsSync();
+  const eOrgName = escapeHtml(org.org_name);
+  const eOrgSubtitle = escapeHtml(org.org_subtitle);
+  const eLegalForm = escapeHtml(org.legal_form);
+  const eOrgAddress = escapeHtml(org.address);
+  const eOrgRegNo = escapeHtml(org.registration_no);
+  const eOrgPan = escapeHtml(org.pan);
+  const eOrg12a = escapeHtml(org.section_12a);
+  const eOrg80g = escapeHtml(org.section_80g);
+  const eSignatory = escapeHtml(org.authorized_signatory || "M. Faishal");
+  const eSignatoryTitle = escapeHtml(org.signatory_title || "Authorized Signatory");
+
+  const eRef = escapeHtml(data.reference);
+  const eDate = escapeHtml(dateStr);
+  const eDonorName = escapeHtml(data.donorName || "Valued Supporter");
+  const ePan = escapeHtml(data.pan || "ON FILE");
+  const eAddress = escapeHtml(data.address || "Address on official record");
+  const eEmail = escapeHtml(data.donorEmail || "N/A");
+  const ePhone = escapeHtml(displayMobile(data.donorPhone) || "On File");
+  const eDesignation = escapeHtml(data.designation ? data.designation.toUpperCase() : "GENERAL CHARITABLE & WELFARE FUND");
+  const ePaymentId = escapeHtml(data.paymentId || data.reference);
+  const eLogoUrl = escapeHtml(logoUrl);
+
   const html = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Receipt - ${data.reference}</title>
+  <title>Receipt - ${eRef}</title>
   <style>
     @page {
       size: A4 portrait;
@@ -377,11 +415,11 @@ export function printReceipt(data: ReceiptData) {
   <div class="receipt-wrapper">
     <!-- OUTSIDE BORDER: Centered Logo and Company Header -->
     <div class="org-header-center">
-      <img id="receipt-logo" src="${logoUrl}" alt="Radiant Emblem" class="org-logo" onerror="this.onerror=null;this.src='/logo.png';" />
-      <h1 class="org-title">Radiant India Foundation</h1>
-      <h2 class="org-subtitle">Charitable Trust &amp; Welfare Society</h2>
-      <p class="org-meta">Registered Public Charitable Trust • Benipur, Darbhanga, Bihar – 847103</p>
-      <p class="org-reg">Trust Reg: 2014/DRB/0412 • PAN: AAATR0000K • 12A Reg: AAATR0000KE20214 • 80G Approval: AAATR0000KF20214</p>
+      <img id="receipt-logo" src="${eLogoUrl}" alt="Radiant Emblem" class="org-logo" onerror="this.onerror=null;this.src='/logo.png';" />
+      <h1 class="org-title">${eOrgName}</h1>
+      <h2 class="org-subtitle">${eOrgSubtitle}</h2>
+      <p class="org-meta">${eLegalForm} • ${eOrgAddress}</p>
+      <p class="org-reg">Trust Reg: ${eOrgRegNo} • PAN: ${eOrgPan} • 12A Reg: ${eOrg12a} • 80G Approval: ${eOrg80g}</p>
       <div>
         <div class="receipt-title-banner">Official Donation Receipt / दान रसीद</div>
       </div>
@@ -394,11 +432,11 @@ export function printReceipt(data: ReceiptData) {
         <tr>
           <td style="width: 32%;">
             <span class="meta-label">Receipt Number:</span>
-            <span class="meta-val">${data.reference}</span>
+            <span class="meta-val">${eRef}</span>
           </td>
           <td style="width: 28%;">
             <span class="meta-label">Date of Issue:</span>
-            <span class="meta-val">${dateStr}</span>
+            <span class="meta-val">${eDate}</span>
           </td>
           <td style="width: 40%; text-align: right;">
             <span class="meta-label">Payment Verification:</span>
@@ -413,27 +451,27 @@ export function printReceipt(data: ReceiptData) {
         <tr>
           <td class="col-lbl">Donor Name</td>
           <td class="col-val" style="font-weight: 700; color: #0b1b3a;">
-            ${data.donorName || "Valued Supporter"}
+            ${eDonorName}
           </td>
           <td class="col-lbl">PAN Number</td>
           <td class="col-val" style="font-family: monospace; font-weight: 700; color: #8a6416;">
-            ${data.pan || "ON FILE"}
+            ${ePan}
           </td>
         </tr>
         <tr>
           <td class="col-lbl">Address</td>
           <td class="col-val" colspan="3">
-            ${data.address || "Address on official record"}
+            ${eAddress}
           </td>
         </tr>
         <tr>
           <td class="col-lbl">Email Address</td>
           <td class="col-val">
-            ${data.donorEmail || "N/A"}
+            ${eEmail}
           </td>
           <td class="col-lbl">Mobile / Contact</td>
           <td class="col-val">
-            ${data.donorPhone || "On File"}
+            ${ePhone}
           </td>
         </tr>
       </table>
@@ -454,10 +492,10 @@ export function printReceipt(data: ReceiptData) {
             <td style="text-align: center; font-weight: 700;">1</td>
             <td>
               <strong>Charitable Welfare Contribution</strong><br />
-              <span style="font-size: 10px; color: #6b7280;">Earmarked: ${data.designation ? data.designation.toUpperCase() : "GENERAL CHARITABLE & WELFARE FUND"}</span>
+              <span style="font-size: 10px; color: #6b7280;">Earmarked: ${eDesignation}</span>
             </td>
             <td>
-              <span style="font-family: monospace; font-size: 10.5px; font-weight: 600;">${data.paymentId || data.reference}</span>
+              <span style="font-family: monospace; font-size: 10.5px; font-weight: 600;">${ePaymentId}</span>
             </td>
             <td style="text-align: right; font-weight: 700; font-size: 13.5px; color: #0b1b3a;">
               ₹${formattedAmount}
@@ -477,7 +515,7 @@ export function printReceipt(data: ReceiptData) {
       <!-- Amount in Words -->
       <div class="words-box">
         <span style="color: #6b7280; text-transform: uppercase; font-size: 9.5px; font-weight: 700;">Amount in Words: </span>
-        <strong>${amountInWords}</strong>
+        <strong>${escapeHtml(amountInWords)}</strong>
       </div>
 
       <!-- Statutory 80G Note -->
@@ -490,15 +528,15 @@ export function printReceipt(data: ReceiptData) {
         <tr>
           <td class="foot-info">
             <p><strong>Computer-Generated Official Receipt.</strong></p>
-            <p>Checksum: <span class="foot-code">${data.reference}-RCPT-VALID</span></p>
+            <p>Checksum: <span class="foot-code">${eRef}-RCPT-VALID</span></p>
             <p>Radiant India Foundation • Darbhanga, Bihar</p>
           </td>
           <td style="text-align: right;">
             <div class="sign-container">
-              <div class="sign-name">M. Faishal</div>
+              <div class="sign-name">${eSignatory}</div>
               <div class="sign-line"></div>
-              <p class="sign-label">Authorized Signatory</p>
-              <p class="sign-sub">Radiant India Foundation</p>
+              <p class="sign-label">${eSignatoryTitle}</p>
+              <p class="sign-sub">${eOrgName}</p>
             </div>
           </td>
         </tr>

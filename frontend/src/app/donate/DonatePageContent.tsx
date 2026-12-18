@@ -13,7 +13,7 @@ import { LockIcon, QuoteIcon, ReceiptIcon, ShieldIcon } from "@/components/icons
 import { useLanguage } from "@/context/LanguageContext";
 
 export function DonatePageContent() {
-  const { lang, t } = useLanguage();
+  const { lang } = useLanguage();
   const donorQuote = testimonials[0];
 
   const stepsEn = [
@@ -77,7 +77,7 @@ export function DonatePageContent() {
               <TrustBadges />
             </div>
             <div className="rounded-3xl border border-rule bg-white p-6 shadow-[0_30px_80px_-40px_rgba(11,27,58,0.45)] sm:p-10">
-              {/* The form reads ?programme=&amount= in the browser, so it renders inside Suspense. */}
+              {/* The form reads ?programme= in the browser, so it renders inside Suspense. */}
               <Suspense fallback={<div className="h-[900px] animate-pulse rounded-2xl bg-pearl" aria-hidden="true" />}>
                 <DonateForm />
               </Suspense>

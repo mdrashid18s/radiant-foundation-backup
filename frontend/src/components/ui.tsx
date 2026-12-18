@@ -18,7 +18,7 @@ export function PageHeader({
   title: React.ReactNode;
   lead?: React.ReactNode;
   crumbs?: { label: string; href?: string }[];
-  image?: StaticImageData;
+  image?: StaticImageData | string;
   imageAlt?: string;
 }) {
   const { lang } = useLanguage();
@@ -33,13 +33,15 @@ export function PageHeader({
   };
   const displayEyebrow = eyebrow ? (lang === "hi" && eyebrowMap[eyebrow] ? eyebrowMap[eyebrow] : eyebrow) : undefined;
 
+  const showEyebrow = !crumbs && displayEyebrow;
+
   if (!image) {
     return (
       <section className="border-b border-rule bg-cream">
         <div className="container-page py-14 lg:py-20">
           {crumbs && <Breadcrumbs items={crumbs} />}
-          {displayEyebrow && <p className="eyebrow">{displayEyebrow}</p>}
-          <h1 className="mt-4 max-w-3xl text-[28px] leading-[36px] sm:text-[38px] sm:leading-[48px] lg:text-[48px] lg:leading-[58px]">{title}</h1>
+          {showEyebrow && <p className="eyebrow">{displayEyebrow}</p>}
+          <h1 className={`${showEyebrow ? "mt-4" : ""} max-w-3xl text-[28px] leading-[36px] sm:text-[38px] sm:leading-[48px] lg:text-[48px] lg:leading-[58px]`}>{title}</h1>
           {lead && <p className="mt-5 max-w-[60ch] text-base sm:text-lg">{lead}</p>}
         </div>
       </section>
@@ -48,12 +50,12 @@ export function PageHeader({
 
   return (
     <section className="relative isolate overflow-hidden bg-navy">
-      <Image src={image} alt={imageAlt} fill priority sizes="100vw" placeholder="blur" className="-z-20 animate-kenburns object-cover" />
+      <Image src={image} alt={imageAlt} fill priority sizes="100vw" placeholder={typeof image === "string" ? "empty" : "blur"} className="-z-20 animate-kenburns object-cover" />
       <div className="absolute inset-0 -z-10 bg-gradient-to-r from-navy via-navy/85 to-navy/30" />
       <div className="container-page py-20 lg:py-28">
         {crumbs && <Breadcrumbs items={crumbs} inverted />}
-        {displayEyebrow && <p className="eyebrow text-gold-light">{displayEyebrow}</p>}
-        <h1 className="mt-4 max-w-3xl animate-rise text-[30px] leading-[38px] text-white sm:text-[40px] sm:leading-[50px] lg:text-[52px] lg:leading-[62px]">{title}</h1>
+        {showEyebrow && <p className="eyebrow text-gold-light">{displayEyebrow}</p>}
+        <h1 className={`${showEyebrow ? "mt-4" : ""} max-w-3xl animate-rise text-[30px] leading-[38px] text-white sm:text-[40px] sm:leading-[50px] lg:text-[52px] lg:leading-[62px]`}>{title}</h1>
         {lead && <p className="mt-5 max-w-[58ch] text-base text-white/80 sm:text-lg">{lead}</p>}
       </div>
     </section>
@@ -172,7 +174,7 @@ export function CtaBand({
   text?: string;
   href?: string;
   label?: string;
-  image?: StaticImageData;
+  image?: StaticImageData | string;
 }) {
   const { t } = useLanguage();
   const displayTitle = title || t.ctaTitle;
@@ -182,7 +184,7 @@ export function CtaBand({
   return (
     <section className="relative isolate overflow-hidden bg-navy">
       <div className="absolute inset-y-0 right-0 -z-20 hidden w-1/2 lg:block">
-        <Image src={image} alt="" fill sizes="50vw" className="object-cover" placeholder="blur" />
+        <Image src={image} alt="" fill sizes="50vw" className="object-cover" placeholder={typeof image === "string" ? "empty" : "blur"} />
       </div>
       <div className="absolute inset-0 -z-10 bg-gradient-to-r from-navy from-50% to-navy/20" />
       <div className="container-page py-12 sm:py-20 lg:py-28">

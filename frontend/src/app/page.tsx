@@ -2,11 +2,15 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { site } from "@/config/site";
+import { ngoApi, type GiftPayItem, type ProgramItem, type TestimonialItem } from "@/lib/api-sdk";
 import { images } from "@/content/images";
-import { programmes } from "@/content/programmes";
+import { programmes, type Programme } from "@/content/programmes";
+import { getProgrammeHref, mapApiProgrammeToProgramme } from "@/lib/programmes-live";
 import { faqs, impactStats, spending, testimonials } from "@/content/organisation";
 import { formatINR } from "@/lib/donation";
+import { stashDonationPreset } from "@/lib/completed-donation";
 import { CampaignCard } from "@/components/CampaignCard";
 import { Counter } from "@/components/Counter";
 import { Faq } from "@/components/Faq";
@@ -16,14 +20,15 @@ import { Accent, CtaBand, Section, SectionHeading } from "@/components/ui";
 import { ArrowIcon, ChartIcon, HeartIcon, QuoteIcon, ReceiptIcon, ShieldIcon } from "@/components/icons";
 import { useLanguage } from "@/context/LanguageContext";
 import { TrustBadges } from "@/components/TrustBadges";
+import { TrusteePostcard } from "@/components/TrusteePostcard";
 import { VideoModal } from "@/components/VideoModal";
 import { GalleryLightbox } from "@/components/GalleryLightbox";
 
-const giftLadder = [
-  { amount: 500, covers: "Medicines for one diabetic patient for a month", programme: "health" },
-  { amount: 2500, covers: "A complete school kit: uniform, shoes, bag and books", programme: "education" },
-  { amount: 6000, covers: "One child's school fees and learning-centre place for a year", programme: "education" },
-  { amount: 9500, covers: "A sewing machine for a woman starting her own work", programme: "livelihoods" },
+const fallbackGiftLadder: GiftPayItem[] = [
+  { id: 1, amount: 500, covers: "Medicines for one diabetic patient for a month", covers_hi: "एक मधुमेह रोगी के लिए एक महीने की दवाइयाँ", programme_slug: "health", status: "active", sort_order: 1 },
+  { id: 2, amount: 2500, covers: "A complete school kit: uniform, shoes, bag and books", covers_hi: "एक बच्चे की पूरी स्कूल किट: यूनिफॉर्म, जूते, बैग और किताबें", programme_slug: "education", status: "active", sort_order: 2 },
+  { id: 3, amount: 6000, covers: "One child's school fees and learning-centre place for a year", covers_hi: "एक बच्चे की पूरे साल की स्कूल फीस और शिक्षण केंद्र सहायता", programme_slug: "education", status: "active", sort_order: 3 },
+  { id: 4, amount: 9500, covers: "A sewing machine for a woman starting her own work", covers_hi: "अपना काम शुरू करने वाली एक महिला के लिए सिलाई मशीन", programme_slug: "livelihoods", status: "active", sort_order: 4 },
 ];
 
 const credentials = ["Trust certified", "12A registered", "CSR-1 registered", "NGO Darpan listed", "Audited every year"];
@@ -31,6 +36,40 @@ const credentials = ["Trust certified", "12A registered", "CSR-1 registered", "N
 export default function HomePage() {
   const { lang, t } = useLanguage();
   const featuredStory = programmes[0];
+  const [liveProgrammes, setLiveProgrammes] = useState<Programme[]>(programmes);
+  const [giftCards, setGiftCards] = useState<GiftPayItem[]>(fallbackGiftLadder);
+  const [liveTestimonials, setLiveTestimonials] = useState<TestimonialItem[] | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    ngoApi.programs
+      .handle({ action: "list", filters: { status: "active" } })
+      .then((res) => {
+        if (mounted && res.success && Array.isArray(res.data) && res.data.length > 0) {
+          setLiveProgrammes((res.data as ProgramItem[]).map(mapApiProgrammeToProgramme));
+        }
+      })
+      .catch(() => {});
+    ngoApi.giftPays
+      .getPublic()
+      .then((res) => {
+        if (mounted && res.success && Array.isArray(res.data)) {
+          setGiftCards(res.data);
+        }
+      })
+      .catch(() => {});
+    ngoApi.testimonials
+      .getPublic()
+      .then((res) => {
+        if (mounted && res.success && Array.isArray(res.data)) {
+          setLiveTestimonials(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   return (
     <>
@@ -146,18 +185,18 @@ export default function HomePage() {
           <Link href="/programmes" className="link reveal shrink-0">{t.allProgrammesLink}</Link>
         </div>
         <ul className="mt-8 sm:mt-14 grid gap-6 sm:grid-cols-2">
-          {programmes.map((p) => {
+          {liveProgrammes.map((p) => {
             const hiProg = lang === "hi" ? {
               education: { title: "शिक्षा अभियान", tagline: "हर बच्चे को स्कूल और गुणवत्तापूर्ण शिक्षा से जोड़ना।", where: "बेनीपुर व बहादुरपुर प्रखंड" },
-              healthcare: { title: "स्वास्थ्य सेवा", tagline: "गाँव-गाँव तक प्राथमिक चिकित्सा शिविर व नियमित जांच।", where: "8 प्रखंडों के 120 गाँव" },
+              health: { title: "स्वास्थ्य सेवा", tagline: "गाँव-गाँव तक प्राथमिक चिकित्सा शिविर व नियमित जांच।", where: "8 प्रखंडों के 120 गाँव" },
               livelihoods: { title: "महिला स्वावलंबन", tagline: "हुनर, सिलाई प्रशिक्षण और आजीविका के साधन।", where: "दरभंगा व मधुबनी क्षेत्र" },
               environment: { title: "पर्यावरण संरक्षण", tagline: "सामुदायिक पौधरोपण और हरित बिहार की पहल।", where: "कमला नदी तटवर्ती गाँव" },
             }[p.slug] : null;
 
             return (
               <li key={p.slug} className="reveal">
-                <TiltCard className="rounded-3xl" max={6}><Link href={`/programmes/${p.slug}`} className="img-zoom group relative block aspect-[4/3] overflow-hidden rounded-3xl bg-navy shadow-[0_20px_50px_-25px_rgba(11,27,58,0.5)] transition-shadow duration-300 hover:shadow-[0_40px_80px_-30px_rgba(11,27,58,0.7)] sm:aspect-[5/4] lg:aspect-[16/11]">
-                  <Image src={p.image} alt={p.imageAlt} fill sizes="(min-width: 640px) 50vw, 100vw" placeholder="blur" className="object-cover opacity-90" />
+                <TiltCard className="rounded-3xl" max={6}><Link href={getProgrammeHref(p.slug)} className="img-zoom group relative block aspect-[4/3] overflow-hidden rounded-3xl bg-navy shadow-[0_20px_50px_-25px_rgba(11,27,58,0.5)] transition-shadow duration-300 hover:shadow-[0_40px_80px_-30px_rgba(11,27,58,0.7)] sm:aspect-[5/4] lg:aspect-[16/11]">
+                  <Image src={p.image} alt={p.imageAlt} fill sizes="(min-width: 640px) 50vw, 100vw" placeholder={typeof p.image === "string" ? "empty" : "blur"} className="object-cover opacity-90" />
                   <div className="absolute inset-0 bg-gradient-to-t from-navy via-navy/40 to-transparent" />
                   <div className="absolute inset-x-0 bottom-0 p-5 sm:p-8">
                     <p className="text-[11px] font-semibold tracking-[0.18em] sm:text-xs sm:tracking-[0.2em] text-gold-light uppercase">{hiProg?.where || p.where}</p>
@@ -242,18 +281,21 @@ export default function HomePage() {
       <Section tone="cream">
         <SectionHeading align="center" eyebrow={t.giftLadderEyebrow} title={<>{t.giftLadderTitle} <Accent>{t.giftLadderTitleHighlight}</Accent></>} lead={t.giftLadderLead} />
         <ul className="mt-8 sm:mt-14 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {giftLadder.map((g) => {
-            const coversText = lang === "hi" ? {
-              1000: t.gift1000Covers,
-              2500: t.gift2500Covers,
-              5000: t.gift5000Covers,
-              10000: t.gift10000Covers,
-            }[g.amount] || g.covers : g.covers;
+          {giftCards.map((g) => {
+            const coversText = lang === "hi"
+              ? (g.covers_hi || ({
+                  500: "एक मधुमेह रोगी के लिए एक महीने की दवाइयाँ",
+                  2500: "एक बच्चे की पूरी स्कूल किट: यूनिफॉर्म, जूते, बैग और किताबें",
+                  6000: "एक बच्चे की पूरे साल की स्कूल फीस और शिक्षण केंद्र सहायता",
+                  9500: "अपना काम शुरू करने वाली एक महिला के लिए सिलाई मशीन",
+                } as Record<number, string>)[g.amount] || g.covers)
+              : g.covers;
 
             return (
-              <li key={g.amount} className="reveal">
+              <li key={g.id || `${g.amount}-${g.programme_slug}`} className="reveal is-visible">
                 <TiltCard className="h-full rounded-3xl"><Link
-                  href={`/donate?amount=${g.amount}&programme=${g.programme}`}
+                  href={`/donate?programme=${encodeURIComponent(g.programme_slug)}`}
+                  onClick={() => stashDonationPreset(g.amount)}
                   className="group flex h-full flex-col card card-hover p-5 sm:p-7"
                 >
                   <span className="text-3xl text-navy sm:text-4xl">{formatINR(g.amount)}</span>
@@ -311,6 +353,9 @@ export default function HomePage() {
         </div>
       </Section>
 
+      {/* Trustees and address, as a postcard */}
+      <TrusteePostcard />
+
       {/* 9 · Ground Impact Gallery with Lightbox */}
       <Section>
         <SectionHeading
@@ -324,44 +369,7 @@ export default function HomePage() {
         </div>
       </Section>
 
-      {/* 10 · Testimonials */}
-      <Section tone="navy">
-        <SectionHeading inverted align="center" eyebrow={t.testimonialsEyebrow} title={<>{t.testimonialsTitle} <span className="text-gold-light">{t.testimonialsTitleHighlight}</span></>} />
-        <TestimonialCarousel items={lang === "hi" ? [
-          {
-            quote: "मुझे हर तीन महीने में उस सेंटर की वास्तविक तस्वीरों और प्रगति रिपोर्ट के साथ अपडेट मिलता है जिसे मेरा दान समर्थित करता है। इसीलिए मैं हर साल दान देती हूँ।",
-            name: "प्रिया नायर",
-            role: "दाता (2021 से)",
-          },
-          {
-            quote: "जिन भी संस्थाओं को हमने CSR फंड दिया, उनमें इनकी यूटिलाइज़ेशन रिपोर्ट सबसे पारदर्शी और सटीक थी। एक-एक रुपये का गाँव स्तर तक हिसाब था।",
-            name: "CSR प्रमुख",
-            role: "विनिर्माण उद्योग, पटना",
-          },
-          {
-            quote: "मैं हर शनिवार को बेनीपुर सेंटर पर बच्चों को अंग्रेज़ी पढ़ाता हूँ। बच्चे बहुत होनहार हैं और संस्था स्वयंसेवकों का परिवार की तरह सम्मान करती है।",
-            name: "करण मल्होत्रा",
-            role: "स्वयंसेवक शिक्षक",
-          },
-          {
-            quote: "मैं साल में दो बार इनके नेत्र शिविरों में सेवा देती हूँ। ज़मीनी टीम व्यवस्था इतनी सुव्यवस्थित रखती है कि एक दिन में 150 मरीज़ों की जांच बिना धूप में खड़े हुए हो जाती है।",
-            name: "डॉ. शालिनी वर्मा",
-            role: "नेत्र रोग विशेषज्ञ, वॉलंटियर डॉक्टर",
-          },
-          {
-            quote: "हमने अपने ऑफिस में दीवाली पर फंड जुटाकर 60 बच्चों के स्कूल किट स्पॉन्सर किए। दो महीने बाद बच्चों की नई यूनिफॉर्म में मुस्कुराती तस्वीरें मिलीं।",
-            name: "अंकित शर्मा",
-            role: "वर्कप्लेस फंडरेज़र, गुरुग्राम",
-          },
-          {
-            quote: "मेरी दान रसीद एक हफ़्ते में आ गई और जब मैंने ऑडिट रिपोर्ट माँगी, उसी दिन मुझे पूरी बैलेंस शीट भेज दी गई। ऐसी पारदर्शिता दुर्लभ है।",
-            name: "सुनील गुप्ता",
-            role: "दाता (2019 से)",
-          },
-        ] : testimonials} />
-      </Section>
-
-      {/* 11 · Get involved */}
+      {/* 10 · Get involved */}
       <Section>
         <SectionHeading eyebrow={t.getInvolvedEyebrow} title={<>{t.getInvolvedTitle} <Accent>{t.getInvolvedTitleHighlight}</Accent></>} />
         <div className="mt-8 sm:mt-14 grid gap-6 md:grid-cols-3">
@@ -384,6 +392,55 @@ export default function HomePage() {
             </Link></TiltCard>
           ))}
         </div>
+      </Section>
+
+      {/* 11 · Testimonials */}
+      <Section tone="navy">
+        <SectionHeading inverted align="center" eyebrow={t.testimonialsEyebrow} title={<>{t.testimonialsTitle} <span className="text-gold-light">{t.testimonialsTitleHighlight}</span></>} />
+        <TestimonialCarousel
+          items={
+            liveTestimonials !== null
+              ? liveTestimonials.map((item) => ({
+                  quote: lang === "hi" && item.quote_hi ? item.quote_hi : item.quote,
+                  name: lang === "hi" && item.name_hi ? item.name_hi : item.name,
+                  role: lang === "hi" && item.role_hi ? item.role_hi : item.role,
+                }))
+              : lang === "hi"
+                ? [
+                    {
+                      quote: "मुझे हर तीन महीने में उस सेंटर की वास्तविक तस्वीरों और प्रगति रिपोर्ट के साथ अपडेट मिलता है जिसे मेरा दान समर्थित करता है। इसीलिए मैं हर साल दान देती हूँ।",
+                      name: "प्रिया नायर",
+                      role: "दाता (2021 से)",
+                    },
+                    {
+                      quote: "जिन भी संस्थाओं को हमने CSR फंड दिया, उनमें इनकी यूटिलाइज़ेशन रिपोर्ट सबसे पारदर्शी और सटीक थी। एक-एक रुपये का गाँव स्तर तक हिसाब था।",
+                      name: "CSR प्रमुख",
+                      role: "विनिर्माण उद्योग, पटना",
+                    },
+                    {
+                      quote: "मैं हर शनिवार को बेनीपुर सेंटर पर बच्चों को अंग्रेज़ी पढ़ाता हूँ। बच्चे बहुत होनहार हैं और संस्था स्वयंसेवकों का परिवार की तरह सम्मान करती है।",
+                      name: "करण मल्होत्रा",
+                      role: "स्वयंसेवक शिक्षक",
+                    },
+                    {
+                      quote: "मैं साल में दो बार इनके नेत्र शिविरों में सेवा देती हूँ। ज़मीनी टीम व्यवस्था इतनी सुव्यवस्थित रखती है कि एक दिन में 150 मरीज़ों की जांच बिना धूप में खड़े हुए हो जाती है।",
+                      name: "डॉ. शालिनी वर्मा",
+                      role: "नेत्र रोग विशेषज्ञ, वॉलंटियर डॉक्टर",
+                    },
+                    {
+                      quote: "हमने अपने ऑफिस में दीवाली पर फंड जुटाकर 60 बच्चों के स्कूल किट स्पॉन्सर किए। दो महीने बाद बच्चों की नई यूनिफॉर्म में मुस्कुराती तस्वीरें मिलीं।",
+                      name: "अंकित शर्मा",
+                      role: "वर्कप्लेस फंडरेज़र, गुरुग्राम",
+                    },
+                    {
+                      quote: "मेरी दान रसीद एक हफ़्ते में आ गई और जब मैंने ऑडिट रिपोर्ट माँगी, उसी दिन मुझे पूरी बैलेंस शीट भेज दी गई। ऐसी पारदर्शिता दुर्लभ है।",
+                      name: "सुनील गुप्ता",
+                      role: "दाता (2019 से)",
+                    },
+                  ]
+                : testimonials
+          }
+        />
       </Section>
 
       {/* 12 · FAQ */}

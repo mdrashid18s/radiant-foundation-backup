@@ -1,6 +1,7 @@
 // Organisation-wide sample figures and content. Replace with real data.
 
 import { images } from "@/content/images";
+import { site } from "@/config/site";
 
 export const impactStats = [
   { value: 48000, suffix: "+", label: "People reached since 2014" },
@@ -50,6 +51,15 @@ export const team = [
   { name: "Neha Bansal", role: "Finance & Compliance", bio: "Chartered accountant. Handles audits, donation receipts and statutory filings." },
   { name: "Imran Qureshi", role: "Partnerships & CSR", bio: "Works with companies and foundations to design and report on funded projects." },
 ];
+
+// Re-exported from src/config/site.ts so address & trustees have a single source of truth.
+export const trustees = site.trustees;
+
+export const trustAddress = {
+  postalCode: site.contact.postalCode,
+  en: site.contact.address,
+  hi: site.contact.addressHi,
+};
 
 export const testimonials = [
   {

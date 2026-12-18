@@ -35,7 +35,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   };
 
   return (
-    <html lang="en-IN" className={`${inter.variable} antialiased overflow-x-hidden`}>
+    // Keep overflow off <html>: set on both, it makes <body> its own scroll box and the sticky header stops sticking.
+    <html lang="en-IN" className={`${inter.variable} antialiased`}>
       <body className="flex min-h-screen flex-col overflow-x-hidden">
         <LanguageProvider>
           <Suspense fallback={null}>

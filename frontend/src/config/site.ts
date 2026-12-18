@@ -1,8 +1,8 @@
-// Single source of truth for organisation details.
-//
-// SAMPLE CONTENT: the name, registration numbers, figures and stories on this
-// site are realistic examples so the design can be reviewed. Replace them with
-// the foundation's real details before launch.
+// Single source of truth for organisation details (address, mobile number, trustees, registration).
+// Change values here once and every page, footer, receipt, and postcard updates automatically.
+
+const CONTACT_PHONE = "+91 98100 00000";
+const CONTACT_PHONE_DIGITS = CONTACT_PHONE.replace(/\D+/g, "");
 
 export const site = {
   name: "Radiant Foundation",
@@ -19,6 +19,13 @@ export const site = {
   foundedYear: "2014",
   // Added to the real count from api/visits.php before it is shown in the footer.
   visitorCountStart: 12480,
+  // Controls how many donations load initially on /profile and per page on /profile/donations.
+  // Keep aligned with apis/config/ngo.php -> donor_history.
+  donorHistory: {
+    initialLimit: 3,
+    perPage: 10,
+    batchLimit: 25,
+  },
 
   registration: {
     legalForm: "Registered Public Charitable Trust",
@@ -36,14 +43,25 @@ export const site = {
 
   contact: {
     email: "hello@radiantfoundation.org",
-    phone: "+91 98100 00000",
-    phoneHref: "tel:+919810000000",
-    whatsappHref: "https://wa.me/919810000000",
-    address: ["Near Collectorate, Laheriasarai", "Darbhanga, Bihar 846001", "India"],
+    phone: CONTACT_PHONE,
+    phoneHref: `tel:+${CONTACT_PHONE_DIGITS}`,
+    whatsappHref: `https://wa.me/${CONTACT_PHONE_DIGITS}`,
+    postalCode: "847115",
+    locationShort: "Gairpur",
+    locationShortHi: "गैरपुर",
+    address: ["At Gairpur", "Post Loam, Via Muria", "District Darbhanga", "Bihar 847115"],
+    addressHi: ["ग्राम गैरपुर", "पोस्ट लोआम, वाया मुरिया", "जिला दरभंगा", "बिहार 847115"],
     hours: "Mon–Sat, 10:00–18:00 IST",
-    mapUrl: "https://maps.google.com/?q=Laheriasarai+Darbhanga",
-    mapEmbed: "https://maps.google.com/maps?q=Laheriasarai%20Darbhanga&z=14&output=embed",
+    hoursHi: "सोमवार–शनिवार, सुबह 10:00 से शाम 6:00 बजे तक",
+    mapUrl: "https://maps.google.com/?q=Gairpur+Loam+Darbhanga+Bihar+847115",
+    mapEmbed: "https://maps.google.com/maps?q=Gairpur%20Loam%20Darbhanga%20Bihar%20847115&z=13&output=embed",
   },
+
+  trustees: [
+    { name: "Md Ragbar Bedar", nameHi: "मो. रगबर बेदार", role: "Chairman", roleHi: "चेयरमैन" },
+    { name: "Faisal Hasan", nameHi: "फैसल हसन", role: "President", roleHi: "अध्यक्ष" },
+    { name: "Rambabu Sharma", nameHi: "रामबाबू शर्मा", role: "Member", roleHi: "सदस्य" },
+  ],
 
   // Shown on the donate thank-you page while online payment is not live.
   offlineGiving: {
@@ -51,7 +69,7 @@ export const site = {
     bankName: "State Bank of India",
     accountNumber: "00000000000",
     ifsc: "SBIN0000000",
-    branch: "Laheriasarai, Darbhanga",
+    branch: "Darbhanga, Bihar",
     upiId: "radiantfoundation@sbi",
   },
 

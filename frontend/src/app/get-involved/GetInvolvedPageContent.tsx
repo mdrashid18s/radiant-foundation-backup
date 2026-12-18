@@ -163,7 +163,7 @@ export function GetInvolvedPageContent() {
               )}
             </p>
           </div>
-          <div className="card p-6 sm:p-10 lg:col-span-8 shadow-sm">
+          <div className="card p-4 sm:p-8 lg:col-span-8 shadow-sm">
             <EnquiryForm defaultType="volunteer" />
           </div>
         </div>

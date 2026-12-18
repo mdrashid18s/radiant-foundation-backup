@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { campaign } from "@/content/organisation";
 import { formatINR } from "@/lib/donation";
+import { stashDonationPreset } from "@/lib/completed-donation";
 import { ArrowIcon } from "@/components/icons";
 import { useLanguage } from "@/context/LanguageContext";
 
@@ -25,7 +26,7 @@ export function CampaignCard({ compact = false }: { compact?: boolean }) {
           </span>
         </div>
       )}
-      <div className="p-6 sm:p-8">
+      <div className="p-5 sm:p-8">
         <h3 className="text-xl sm:text-2xl">{title}</h3>
         <p className="mt-2 text-[15px] leading-6 sm:leading-7">{text}</p>
 
@@ -44,7 +45,7 @@ export function CampaignCard({ compact = false }: { compact?: boolean }) {
           >
             <div className="h-full rounded-full bg-gradient-to-r from-gold to-gold-light" style={{ width: `${pct}%` }} />
           </div>
-          <div className="mt-3 flex justify-between text-sm">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs sm:text-sm">
             <span><strong className="text-navy">{pct}%</strong> {t.campaignFunded}</span>
             <span><strong className="text-navy">{campaign.donors.toLocaleString(lang === "hi" ? "hi-IN" : "en-IN")}</strong> {t.campaignDonors}</span>
             <span>{t.campaignEndsOn} {endsOn}</span>
@@ -52,7 +53,11 @@ export function CampaignCard({ compact = false }: { compact?: boolean }) {
         </div>
 
         {!compact && (
-          <Link href={`/donate?programme=${campaign.designation}&amount=2500`} className="btn-primary mt-7 w-full">
+          <Link
+            href={`/donate?programme=${campaign.designation}`}
+            onClick={() => stashDonationPreset(2500)}
+            className="btn-primary mt-7 w-full"
+          >
             {t.campaignGiveKitBtn} <ArrowIcon />
           </Link>
         )}

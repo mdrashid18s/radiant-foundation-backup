@@ -15,20 +15,22 @@ export function TestimonialCarousel({ items }: { items: Testimonial[] }) {
   const isHorizontalSwipe = useRef<boolean | null>(null);
 
   const total = items.length;
+  const safeActive = total > 0 && active >= total ? 0 : active;
 
   const step = useCallback(
     (dir: 1 | -1) => {
-      setActive((prev) => (prev + dir + total) % total);
+      if (total <= 0) return;
+      setActive((prev) => ((prev >= total ? 0 : prev) + dir + total) % total);
     },
     [total],
   );
 
   // Auto-play interval (pauses on hover, touch, or reduced motion)
   useEffect(() => {
-    if (paused || isDragging || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (total <= 1 || paused || isDragging || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const timer = setInterval(() => step(1), 6000);
     return () => clearInterval(timer);
-  }, [paused, isDragging, step]);
+  }, [paused, isDragging, step, total]);
 
   // Touch swipe handling
   function handleTouchStart(e: React.TouchEvent) {
@@ -91,7 +93,7 @@ export function TestimonialCarousel({ items }: { items: Testimonial[] }) {
       <div className="relative w-full h-[430px] xs:h-[390px] sm:h-[360px] md:h-[340px] lg:h-[350px] [perspective:1400px] overflow-hidden py-2">
         {items.map((t, i) => {
           // Circular modular diff between item index and active index
-          let diff = i - active;
+          let diff = i - safeActive;
           if (diff > total / 2) diff -= total;
           if (diff < -total / 2) diff += total;
 
@@ -106,7 +108,7 @@ export function TestimonialCarousel({ items }: { items: Testimonial[] }) {
 
           return (
             <div
-              key={t.name}
+              key={`${t.name}-${i}`}
               aria-hidden={!isCenter}
               onClick={() => {
                 if (isLeft) step(-1);
@@ -163,16 +165,16 @@ export function TestimonialCarousel({ items }: { items: Testimonial[] }) {
         <div className="flex items-center gap-1.5 sm:gap-2">
           {items.map((t, i) => (
             <button
-              key={t.name}
+              key={`${t.name}-${i}`}
               type="button"
               aria-label={`Go to testimonial ${i + 1}`}
-              aria-current={active === i}
+              aria-current={safeActive === i}
               onClick={() => setActive(i)}
               className="flex h-10 items-center py-2 cursor-pointer transition-all"
             >
               <span
                 className={`block h-1.5 rounded-full transition-all duration-300 ${
-                  active === i
+                  safeActive === i
                     ? "w-7 sm:w-8 bg-gold shadow-sm"
                     : "w-2 sm:w-2.5 bg-white/25 hover:bg-white/50"
                 }`}

@@ -8,20 +8,20 @@ import { MailIcon, PhoneIcon, PinIcon } from "@/components/icons";
 import { useLanguage } from "@/context/LanguageContext";
 
 export function ContactPageContent() {
-  const { lang, t } = useLanguage();
+  const { lang } = useLanguage();
   const c = site.contact;
 
   const cards = [
     {
       Icon: PinIcon,
       title: lang === "hi" ? "कार्यालय पधारें" : "Visit",
-      body: lang === "hi" ? "दरभंगा, बिहार - 846004" : c.address.join(", "),
+      body: lang === "hi" ? c.addressHi.join(", ") : c.address.join(", "),
       link: { href: c.mapUrl, label: lang === "hi" ? "गूगल मैप पर देखें →" : "Open in Google Maps", external: true },
     },
     {
       Icon: PhoneIcon,
       title: lang === "hi" ? "कॉल या व्हाट्सएप" : "Call or WhatsApp",
-      body: lang === "hi" ? "सोमवार–शनिवार, 9:30 पूर्वाह्न से 6:00 अपराह्न" : c.hours,
+      body: lang === "hi" ? c.hoursHi : c.hours,
       link: { href: c.phoneHref, label: c.phone, external: false },
     },
     {
@@ -68,11 +68,11 @@ export function ContactPageContent() {
 
       <Section>
         <div className="grid gap-8 sm:gap-12 lg:grid-cols-2">
-          <div className="card p-6 sm:p-10">
-            <h2 className="text-2xl sm:text-3xl font-bold text-navy">
+          <div className="card p-4 sm:p-8">
+            <h2 className="text-xl sm:text-3xl font-bold text-navy">
               {lang === "hi" ? "संदेश भेजें" : "Send a message"}
             </h2>
-            <p className="mt-2 mb-8 text-body">
+            <p className="mt-1.5 mb-5 sm:mb-7 text-sm sm:text-base text-body">
               {lang === "hi"
                 ? "दान, स्वयंसेवा, सीएसआर साझेदारी अथवा किसी भी अन्य जानकारी हेतु।"
                 : "For donations, volunteering, partnerships or anything else."}

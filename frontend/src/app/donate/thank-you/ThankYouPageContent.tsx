@@ -10,7 +10,6 @@ export function ThankYouPageContent() {
 
   return (
     <div className="container-page max-w-3xl py-12 sm:py-16 lg:py-24">
-      <p className="eyebrow">{lang === "hi" ? "हार्दिक धन्यवाद" : "Thank you"}</p>
       <Suspense fallback={<div className="mt-3 h-40 animate-pulse rounded-2xl bg-pearl" aria-hidden="true" />}>
         <ThankYouDetails />
       </Suspense>

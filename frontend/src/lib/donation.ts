@@ -2,6 +2,7 @@
 // so validation rules are defined once.
 
 import { programmes } from "@/content/programmes";
+import { emailError, mobileError, nameError } from "@/lib/validation";
 
 export const PRESET_AMOUNTS = [1000, 2500, 5000, 10000] as const;
 export const MIN_AMOUNT = 100;
@@ -27,24 +28,35 @@ export type DonationInput = {
 export type DonationErrors = Partial<Record<keyof DonationInput, string>>;
 
 const PAN_RE = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const PHONE_RE = /^\+?[0-9 ]{10,15}$/;
 
-export function validateDonation(d: DonationInput): DonationErrors {
+export function validateDonation(
+  d: DonationInput,
+  lang: "en" | "hi" = "en",
+  validDesignations?: string[],
+): DonationErrors {
   const e: DonationErrors = {};
 
   if (!Number.isFinite(d.amount) || !Number.isInteger(d.amount)) {
-    e.amount = "Enter an amount in whole rupees.";
+    e.amount = lang === "hi" ? "राशि पूर्ण रुपये में दर्ज करें।" : "Enter an amount in whole rupees.";
   } else if (d.amount < MIN_AMOUNT) {
-    e.amount = `The minimum donation is ₹${MIN_AMOUNT}.`;
+    e.amount = lang === "hi" ? `न्यूनतम दान राशि ₹${MIN_AMOUNT} है।` : `The minimum donation is ₹${MIN_AMOUNT}.`;
   } else if (d.amount > MAX_AMOUNT) {
-    e.amount = `For gifts above ${formatINR(MAX_AMOUNT)}, please contact us directly.`;
+    e.amount = lang === "hi" ? `${formatINR(MAX_AMOUNT)} से अधिक के दान के लिए सीधे संपर्क करें।` : `For gifts above ${formatINR(MAX_AMOUNT)}, please contact us directly.`;
   }
-  if (!DESIGNATIONS.some((x) => x.value === d.designation)) e.designation = "Choose a programme.";
+  const allowed =
+    validDesignations && validDesignations.length > 0
+      ? validDesignations
+      : DESIGNATIONS.map((x) => x.value);
+  if (!allowed.includes(d.designation) && d.designation !== "general") {
+    e.designation = "Choose a programme.";
+  }
 
-  if (d.name.trim().length < 2) e.name = "Enter your full name.";
-  if (!EMAIL_RE.test(d.email.trim())) e.email = "Enter a valid email address.";
-  if (!PHONE_RE.test(d.phone.trim())) e.phone = "Enter a valid phone number.";
+  const name = nameError(d.name, lang);
+  const email = emailError(d.email, lang);
+  const phone = mobileError(d.phone, lang);
+  if (name) e.name = name;
+  if (email) e.email = email;
+  if (phone) e.phone = phone;
 
   if (d.wants80G) {
     if (!PAN_RE.test(d.pan.trim().toUpperCase())) e.pan = "Enter a valid 10-character PAN, e.g. ABCDE1234F.";

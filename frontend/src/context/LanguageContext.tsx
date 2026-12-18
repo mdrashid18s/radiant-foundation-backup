@@ -381,12 +381,15 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Language>("en");
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem("ngo_lang") as Language;
-      if (saved === "en" || saved === "hi") {
-        setLangState(saved);
-      }
-    } catch {}
+    const timer = setTimeout(() => {
+      try {
+        const saved = localStorage.getItem("ngo_lang") as Language;
+        if (saved === "en" || saved === "hi") {
+          setLangState(saved);
+        }
+      } catch {}
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   function setLang(newLang: Language) {

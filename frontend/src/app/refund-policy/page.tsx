@@ -4,7 +4,7 @@ import { LegalPage } from "@/components/LegalPage";
 
 export const metadata: Metadata = { title: "Donation & Refund Policy" };
 
-// Payment gateways (including Razorpay) require a published refund policy.
+// Payment gateways (including Cashfree) require a published refund policy.
 export default function RefundPolicyPage() {
   return (
     <LegalPage title="Donation & Refund Policy" updated="[DD Month YYYY]">

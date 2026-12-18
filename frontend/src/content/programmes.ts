@@ -10,9 +10,9 @@ export type Programme = {
   approach: { title: string; text: string }[];
   where: string;
   since: string;
-  image: StaticImageData;
+  image: StaticImageData | string;
   imageAlt: string;
-  gallery: { src: StaticImageData; alt: string }[];
+  gallery: { src: StaticImageData | string; alt: string }[];
   facts: { label: string; value: number; suffix?: string; prefix?: string }[];
   // What a typical gift pays for; used on the programme page and donate form.
   giftExamples: { amount: number; covers: string }[];

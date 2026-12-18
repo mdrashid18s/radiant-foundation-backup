@@ -3,16 +3,27 @@
 import Image from "next/image";
 import Link from "next/link";
 import { type Programme, programmes } from "@/content/programmes";
+import { getProgrammeHref } from "@/lib/programmes-live";
 import { formatINR } from "@/lib/donation";
+import { stashDonationPreset } from "@/lib/completed-donation";
 import { Counter } from "@/components/Counter";
 import { TiltCard } from "@/components/TiltCard";
 import { CtaBand, PageHeader, Section, SectionHeading } from "@/components/ui";
 import { ArrowIcon, HeartIcon, QuoteIcon } from "@/components/icons";
 import { useLanguage } from "@/context/LanguageContext";
 
-export function ProgrammeSlugContent({ programme: p }: { programme: Programme }) {
+export function ProgrammeSlugContent({
+  programme: p,
+  siblings: customSiblings,
+}: {
+  programme: Programme;
+  siblings?: Programme[];
+}) {
   const { lang } = useLanguage();
-  const siblings = programmes.filter((x) => x.slug !== p.slug);
+  const siblings = (customSiblings && customSiblings.length > 0
+    ? customSiblings
+    : programmes.filter((x) => x.slug !== p.slug)
+  ).slice(0, 3);
 
   const hiData: Record<
     string,
@@ -210,7 +221,8 @@ export function ProgrammeSlugContent({ programme: p }: { programme: Programme })
                 {giftExamples.map((g) => (
                   <li key={g.amount}>
                     <Link
-                      href={`/donate?programme=${p.slug}&amount=${g.amount}`}
+                      href={`/donate?programme=${p.slug}`}
+                      onClick={() => stashDonationPreset(g.amount)}
                       className="block rounded-2xl border border-rule bg-white p-4 transition-all duration-300 hover:-translate-y-1 hover:border-gold hover:shadow-[0_16px_30px_-16px_rgba(11,27,58,0.35)]"
                     >
                       <span className="text-xl sm:text-2xl font-bold text-navy">{formatINR(g.amount)}</span>
@@ -250,9 +262,16 @@ export function ProgrammeSlugContent({ programme: p }: { programme: Programme })
           title={lang === "hi" ? "कार्यक्रम की वास्तविक तस्वीरें" : "Photographs from the programme"}
         />
         <div className="mt-6 sm:mt-10 grid gap-4 sm:grid-cols-3">
-          {p.gallery.map((g) => (
-            <div key={g.alt} className="img-zoom reveal relative aspect-[4/5] overflow-hidden rounded-3xl">
-              <Image src={g.src} alt={g.alt} fill sizes="(min-width: 640px) 33vw, 100vw" placeholder="blur" className="object-cover" />
+          {p.gallery.map((g, idx) => (
+            <div key={`${g.alt}-${idx}`} className="img-zoom reveal relative aspect-[4/5] overflow-hidden rounded-3xl">
+              <Image
+                src={g.src}
+                alt={g.alt}
+                fill
+                sizes="(min-width: 640px) 33vw, 100vw"
+                placeholder={typeof g.src === "string" ? "empty" : "blur"}
+                className="object-cover"
+              />
             </div>
           ))}
         </div>
@@ -268,9 +287,16 @@ export function ProgrammeSlugContent({ programme: p }: { programme: Programme })
           {siblings.map((s) => (
             <li key={s.slug} className="reveal">
               <TiltCard className="h-full rounded-3xl">
-                <Link href={`/programmes/${s.slug}`} className="img-zoom card card-hover group block overflow-hidden">
+                <Link href={getProgrammeHref(s.slug)} className="img-zoom card card-hover group block overflow-hidden">
                   <div className="relative aspect-[16/10] overflow-hidden">
-                    <Image src={s.image} alt={s.imageAlt} fill sizes="(min-width: 640px) 33vw, 100vw" placeholder="blur" className="object-cover" />
+                    <Image
+                      src={s.image}
+                      alt={s.imageAlt}
+                      fill
+                      sizes="(min-width: 640px) 33vw, 100vw"
+                      placeholder={typeof s.image === "string" ? "empty" : "blur"}
+                      className="object-cover"
+                    />
                   </div>
                   <div className="p-6">
                     <h3 className="text-lg sm:text-xl font-bold text-navy">{s.title}</h3>
@@ -286,7 +312,7 @@ export function ProgrammeSlugContent({ programme: p }: { programme: Programme })
         </ul>
       </Section>
 
-      <CtaBand href={`/donate?programme=${p.slug}`} title={lang === "hi" ? `${title} में सहयोग करें।` : `Fund ${p.title.toLowerCase()} work in ${p.where}.`} image={p.gallery[0].src} />
+      <CtaBand href={`/donate?programme=${p.slug}`} title={lang === "hi" ? `${title} में सहयोग करें।` : `Fund ${p.title.toLowerCase()} work in ${p.where}.`} image={p.gallery[0]?.src ?? p.image} />
     </>
   );
 }

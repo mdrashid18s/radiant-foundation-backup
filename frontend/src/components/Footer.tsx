@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { legalNav, site } from "@/config/site";
 import { programmes } from "@/content/programmes";
+import { getProgrammeHref } from "@/lib/programmes-live";
 import { Logo } from "@/components/Logo";
 import { ShieldIcon, socialIcons } from "@/components/icons";
 import { VisitorCount } from "@/components/VisitorCount";
@@ -49,12 +50,12 @@ export function Footer() {
           {programmes.map((p) => {
             const title = lang === "hi" ? ({
               education: "शिक्षा अभियान",
-              healthcare: "स्वास्थ्य सेवा",
+              health: "स्वास्थ्य सेवा",
               livelihoods: "महिला स्वावलंबन",
               environment: "पर्यावरण संरक्षण",
             } as Record<string, string>)[p.slug] || p.title : p.title;
 
-            return <FooterLink key={p.slug} href={`/programmes/${p.slug}`}>{title}</FooterLink>;
+            return <FooterLink key={p.slug} href={getProgrammeHref(p.slug)}>{title}</FooterLink>;
           })}
         </FooterColumn>
 
@@ -78,16 +79,9 @@ export function Footer() {
         <FooterColumn title={t.footerContact}>
           <li>
             <address>
-              {lang === "hi" ? (
-                <>
-                  <span className="block">रेडिएंट इंडिया फाउंडेशन</span>
-                  <span className="block">दरभंगा, बिहार – 847103</span>
-                </>
-              ) : (
-                contact.address.map((line) => (
-                  <span key={line} className="block">{line}</span>
-                ))
-              )}
+              {(lang === "hi" ? contact.addressHi : contact.address).map((line) => (
+                <span key={line} className="block">{line}</span>
+              ))}
             </address>
           </li>
           <li><a href={contact.phoneHref} className="hover:text-white">{contact.phone}</a></li>

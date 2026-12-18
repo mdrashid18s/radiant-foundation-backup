@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { mainNav, site } from "@/config/site";
 import { Logo } from "@/components/Logo";
 import { useLanguage } from "@/context/LanguageContext";
+import { ngoApi } from "@/lib/api-sdk";
 import {
   ChartIcon,
   ChevronIcon,
@@ -69,10 +70,15 @@ export function Header() {
   useEffect(() => {
     function loadDonor() {
       try {
+        const token = localStorage.getItem("ngo_donor_token");
         const raw = localStorage.getItem("ngo_donor");
-        if (raw) {
+        if (raw && token) {
           setDonor(JSON.parse(raw));
         } else {
+          if (raw) {
+            localStorage.removeItem("ngo_donor");
+            localStorage.removeItem("ngo_donor_donations");
+          }
           setDonor(null);
         }
       } catch {
@@ -88,6 +94,8 @@ export function Header() {
 
   function confirmLogout() {
     try {
+      ngoApi.donors.logout().catch(() => {});
+      localStorage.removeItem("ngo_donor_token");
       localStorage.removeItem("ngo_donor");
       localStorage.removeItem("ngo_donor_donations");
       window.dispatchEvent(new Event("ngo_donor_updated"));
@@ -101,7 +109,10 @@ export function Header() {
     document.body.style.overflow = open ? "hidden" : "";
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = "";
+      window.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   return (
