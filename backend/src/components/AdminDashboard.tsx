@@ -1,87 +1,297 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import {
   ngoApi,
+  type AdminUser,
   type EnquiryItem,
   type DonationItem,
-  type DonationTotals,
-  type DashboardStats,
   type ProgramItem,
+  type GiftPayItem,
+  type TestimonialItem,
+  type SiteSettingsData,
 } from "@/lib/api-sdk";
+import { displayMobile, mobileForLink } from "@/lib/validation";
+import { translateEnglishToHindi, transliterateToHindi } from "@/lib/transliterate";
+import AdminProfileView from "@/components/AdminProfileView";
+import AdminTrusteesView from "@/components/AdminTrusteesView";
+import BilingualTextarea from "@/components/BilingualTextarea";
+import DashboardMobileSummary from "@/components/DashboardMobileSummary";
+import DonationMobileBar from "@/components/DonationMobileBar";
+import DonationSummary, { type DonationFilter } from "@/components/DonationSummary";
+import Pagination from "@/components/Pagination";
+import { Loading, Skeleton } from "@/components/Skeleton";
+import StatusPillButton from "@/components/StatusPillButton";
+import { AdminIcon } from "@/config/icons";
+import {
+  ADMIN_CONFIG,
+  ADMIN_NAV_ITEMS,
+  DEFAULT_SITE_SETTINGS,
+  KNOWN_PROGRAM_STYLES,
+  TAB_ROUTES,
+  TAB_TITLES,
+  resolveProgramMeta,
+  type AdminTabId,
+} from "@/config/admin";
+import { formatCompactINR } from "@/lib/format";
 
-function Skeleton({ className = "" }: { className?: string }) {
+const DONATIONS_PER_PAGE = ADMIN_CONFIG.donationsPerPage;
+const PUBLIC_SITE_URL = ADMIN_CONFIG.publicSiteUrl;
+
+/**
+ * Every donation, newest first. The API sends at most 50 at a time, and the cards,
+ * tabs and search on this screen all work on the full list.
+ */
+async function fetchAllDonations() {
+  const load = (page: number) =>
+    ngoApi.donations.handle({ action: "list", filters: { page, per_page: 50 } });
+
+  const first = await load(1);
+  if (!first.success || !first.data) return null;
+
+  const pages = first.pagination?.last_page ?? 1;
+  const rest = await Promise.all(Array.from({ length: pages - 1 }, (_, i) => load(i + 2)));
+  const rows = [first, ...rest].flatMap((res) => (res.data as DonationItem[] | undefined) ?? []);
+
+  return {
+    // A donation made while loading can push a row onto two pages.
+    rows: [...new Map(rows.map((d) => [d.id, d])).values()],
+    incomplete: rest.some((res) => !res.success),
+  };
+}
+
+function CardTooltip({ text }: { text: string }) {
   return (
     <div
-      className={`skeleton-shimmer rounded-md ${className}`}
-      aria-hidden="true"
-    />
+      className="relative group/tip shrink-0"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        aria-label={text}
+        className="w-6 h-6 rounded-full border border-slate-200 bg-slate-50 text-slate-400 hover:text-navy hover:border-slate-300 hover:bg-slate-100 flex items-center justify-center text-[11px] font-bold transition cursor-help"
+      >
+        i
+      </button>
+      <div
+        role="tooltip"
+        className="pointer-events-none opacity-0 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100 transition-opacity duration-150 absolute right-0 top-full mt-2 w-56 max-w-[calc(100vw-3rem)] rounded-xl bg-slate-900 text-white text-[11px] leading-relaxed px-3 py-2 shadow-xl z-30 border border-white/10 font-normal normal-case tracking-normal text-left"
+      >
+        {text}
+      </div>
+    </div>
   );
 }
 
 export default function AdminDashboard({
   initialTab = "amount",
 }: {
-  initialTab?: "dashboard" | "amount" | "programs";
+  initialTab?: AdminTabId;
 }) {
   const router = useRouter();
   const pathname = usePathname();
 
   // Master Toggle: Set to true whenever you want to restore the Inquiries system in Admin
-  const SHOW_INQUIRIES = false;
+  const SHOW_INQUIRIES = ADMIN_CONFIG.showInquiries;
 
   // Determine starting tab from URL path or prop
-  const getTabFromPath = (): "dashboard" | "amount" | "programs" | "inquiries" => {
+  const getTabFromPath = (): "dashboard" | "amount" | "programs" | "giftpay" | "trustees" | "testimonials" | "inquiries" | "profile" => {
     if (typeof window !== "undefined") {
       if (window.location.pathname.includes("/donations")) return "amount";
       if (window.location.pathname.includes("/programs")) return "programs";
+      if (window.location.pathname.includes("/giftpay")) return "giftpay";
+      if (window.location.pathname.includes("/trustees")) return "trustees";
+      if (window.location.pathname.includes("/testimonials")) return "testimonials";
+      if (window.location.pathname.includes("/inquiries")) return "inquiries";
+      if (window.location.pathname.includes("/profile")) return "profile";
     }
     if (pathname?.includes("/donations")) return "amount";
     if (pathname?.includes("/programs")) return "programs";
+    if (pathname?.includes("/giftpay")) return "giftpay";
+    if (pathname?.includes("/trustees")) return "trustees";
+    if (pathname?.includes("/testimonials")) return "testimonials";
+    if (pathname?.includes("/inquiries")) return "inquiries";
+    if (pathname?.includes("/profile")) return "profile";
     return initialTab;
   };
 
   // Navigation State
-  const [activeTab, setActiveTab] = useState<"dashboard" | "amount" | "programs" | "inquiries">(getTabFromPath);
-  const [adminUser, setAdminUser] = useState<{ name: string; email: string; role: string } | null>(null);
+  const [activeTab, setActiveTab] = useState<"dashboard" | "amount" | "programs" | "giftpay" | "trustees" | "testimonials" | "inquiries" | "profile">(getTabFromPath);
+  const [adminUser, setAdminUser] = useState<AdminUser | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [sidebarPinned, setSidebarPinned] = useState(true);
+  const [sidebarHovered, setSidebarHovered] = useState(false);
+  const [sidebarReady, setSidebarReady] = useState(false);
+  const profileMenuRef = useRef<HTMLDivElement>(null);
 
-  // Sync activeTab whenever URL pathname changes (e.g. browser back/forward or link click)
   useEffect(() => {
-    if (pathname?.includes("/donations")) {
-      setActiveTab("amount");
-    } else if (pathname?.includes("/programs")) {
-      setActiveTab("programs");
-    } else if (pathname?.includes("/dashboard")) {
-      setActiveTab("dashboard");
-    }
+    const t = setTimeout(() => {
+      try {
+        const savedPinned = localStorage.getItem("ngo_admin_sidebar_pinned");
+        if (savedPinned !== null) {
+          setSidebarPinned(savedPinned === "true");
+        } else if (localStorage.getItem("ngo_admin_sidebar_collapsed") === "true") {
+          setSidebarPinned(false);
+        }
+      } catch {
+        // ignore storage failure
+      } finally {
+        requestAnimationFrame(() => setSidebarReady(true));
+      }
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  function toggleSidebarPin() {
+    setSidebarPinned((prev) => {
+      const next = !prev;
+      if (!next) {
+        setSidebarHovered(false);
+      }
+      try {
+        localStorage.setItem("ngo_admin_sidebar_pinned", String(next));
+      } catch {
+        // ignore storage failure
+      }
+      return next;
+    });
+  }
+
+  const sidebarExpanded = sidebarPinned || sidebarHovered;
+  const [greeting, setGreeting] = useState<{ icon: string; label: string; dateStr: string }>({
+    icon: "☀️",
+    label: "Good Morning",
+    dateStr: "",
+  });
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const now = new Date();
+      const hour = now.getHours();
+      const icon = hour < 12 ? "☀️" : hour < 17 ? "🌤️" : "🌙";
+      const label = hour < 12 ? "Good Morning" : hour < 17 ? "Good Afternoon" : "Good Evening";
+      const dateStr = now.toLocaleDateString("en-IN", {
+        weekday: "long",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+      setGreeting({ icon, label, dateStr });
+    }, 0);
+    return () => clearTimeout(t);
+  }, []);
+
+  useEffect(() => {
+    if (!showProfileMenu) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (profileMenuRef.current && !profileMenuRef.current.contains(e.target as Node)) {
+        setShowProfileMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowProfileMenu(false);
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    window.addEventListener("keydown", handleEsc);
+    return () => {
+      document.removeEventListener("mousedown", handleClickOutside);
+      window.removeEventListener("keydown", handleEsc);
+    };
+  }, [showProfileMenu]);
+
+  // Sync activeTab & optional ?programme= query param whenever URL pathname or browser history changes
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const currentPath = typeof window !== "undefined" ? window.location.pathname : pathname || "";
+      if (currentPath.includes("/donations")) {
+        setActiveTab("amount");
+        if (typeof window !== "undefined") {
+          const progParam = new URLSearchParams(window.location.search).get("programme");
+          setDonationProgramFilter(progParam ? progParam : "all");
+        }
+      } else if (currentPath.includes("/programs")) {
+        setActiveTab("programs");
+      } else if (currentPath.includes("/giftpay")) {
+        setActiveTab("giftpay");
+      } else if (currentPath.includes("/trustees")) {
+        setActiveTab("trustees");
+      } else if (currentPath.includes("/testimonials")) {
+        setActiveTab("testimonials");
+      } else if (currentPath.includes("/profile")) {
+        setActiveTab("profile");
+      } else if (currentPath.includes("/dashboard")) {
+        setActiveTab("dashboard");
+      }
+    };
+
+    syncFromLocation();
+    window.addEventListener("popstate", syncFromLocation);
+    return () => window.removeEventListener("popstate", syncFromLocation);
   }, [pathname]);
 
-  // Navigate to explicit URL route while switching tab
-  function navigateTab(tab: "dashboard" | "amount" | "programs") {
+  useEffect(() => {
+    if (!mobileSidebarOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileSidebarOpen(false);
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [mobileSidebarOpen]);
+
+  // Switch tabs in-place without unmounting/remounting the Admin shell (prevents sidebar & skeleton vibration)
+  function navigateTab(
+    tab: AdminTabId,
+    options?: { programSlug?: string }
+  ) {
     setActiveTab(tab);
+    setMobileSidebarOpen(false);
+
+    let targetUrl = TAB_ROUTES[tab] || TAB_ROUTES.dashboard;
     if (tab === "amount") {
-      router.push("/admin/donations");
-    } else if (tab === "programs") {
-      router.push("/admin/programs");
-    } else {
-      router.push("/admin/dashboard");
+      const slug = options?.programSlug;
+      if (slug && slug !== "all") {
+        setDonationProgramFilter(slug);
+        setDonationStatusFilter("all");
+        targetUrl = `${TAB_ROUTES.amount}?programme=${encodeURIComponent(slug)}`;
+      } else {
+        setDonationProgramFilter("all");
+        setDonationStatusFilter("all");
+        setDonationSearch("");
+      }
+    }
+
+    if (typeof window !== "undefined") {
+      const currentFullUrl = `${window.location.pathname}${window.location.search}`;
+      const canSwapInPlace =
+        !window.location.pathname.includes("/activity") &&
+        window.location.pathname.startsWith("/admin");
+
+      if (canSwapInPlace) {
+        if (currentFullUrl !== targetUrl) {
+          window.history.pushState(null, "", targetUrl);
+        }
+        window.scrollTo({ top: 0, behavior: "auto" });
+        return;
+      }
+    }
+
+    router.push(targetUrl);
+  }
+
+  function handleDonationProgramChange(slug: string) {
+    setDonationProgramFilter(slug);
+    if (typeof window !== "undefined" && window.location.pathname.includes("/donations")) {
+      const nextUrl = slug === "all" ? "/admin/donations" : `/admin/donations?programme=${encodeURIComponent(slug)}`;
+      window.history.replaceState(null, "", nextUrl);
     }
   }
 
   // Dynamic Data States
   const [loading, setLoading] = useState(true);
-  const [stats, setStats] = useState<DashboardStats>({
-    verified_amount: 3845000,
-    pledged_amount: 145000,
-    total_donations: 416,
-    total_enquiries: 93,
-    new_enquiries: 14,
-    resolved_enquiries: 72,
-    active_programmes: 4,
-    districts_covered: 1,
-  });
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Section 1: Inquiries State
   const [enquiries, setEnquiries] = useState<EnquiryItem[]>([]);
@@ -92,12 +302,23 @@ export default function AdminDashboard({
 
   // Section 2: Donations & Amount State
   const [donations, setDonations] = useState<DonationItem[]>([]);
-  const [donationTotals, setDonationTotals] = useState<DonationTotals | null>(null);
   const [donationStatusFilter, setDonationStatusFilter] = useState("all");
+  const [donationProgramFilter, setDonationProgramFilter] = useState("all");
   const [donationSearch, setDonationSearch] = useState("");
+  const [donationPage, setDonationPage] = useState(1);
+  const [donationsIncomplete, setDonationsIncomplete] = useState(false);
+  const donationListRef = useRef<HTMLDivElement>(null);
+  const donationToolbarRef = useRef<HTMLDivElement>(null);
+  // A new filter or search starts again from page 1
+  const donationView = `${donationStatusFilter}|${donationProgramFilter}|${donationSearch}`;
+  const [lastDonationView, setLastDonationView] = useState(donationView);
+  if (donationView !== lastDonationView) {
+    setLastDonationView(donationView);
+    setDonationPage(1);
+  }
   const [selectedDonation, setSelectedDonation] = useState<DonationItem | null>(null);
   const [copiedDetails, setCopiedDetails] = useState(false);
-  const [syncingRazorpay, setSyncingRazorpay] = useState(false);
+  const [syncingGateway, setSyncingGateway] = useState(false);
   const [syncingDonationId, setSyncingDonationId] = useState<number | null>(null);
   const [syncBanner, setSyncBanner] = useState<{
     show: boolean;
@@ -113,7 +334,6 @@ export default function AdminDashboard({
 
   // Section 3: Foundation Programs State (Database `programms` table)
   const [programsList, setProgramsList] = useState<ProgramItem[]>([]);
-  const [loadingPrograms, setLoadingPrograms] = useState(false);
   const [programFilter, setProgramFilter] = useState<"all" | "active" | "inactive">("all");
   const [programSearch, setProgramSearch] = useState("");
   const [programBanner, setProgramBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
@@ -126,39 +346,68 @@ export default function AdminDashboard({
   const [isDeletingProgram, setIsDeletingProgram] = useState(false);
   const [togglingProgramId, setTogglingProgramId] = useState<number | null>(null);
 
+  // Section 4: GiftPay Cards State (Database `gift_pays` table)
+  const [giftPaysList, setGiftPaysList] = useState<GiftPayItem[]>([]);
+  const [giftPayFilter, setGiftPayFilter] = useState<"all" | "active" | "inactive">("all");
+  const [giftPaySearch, setGiftPaySearch] = useState("");
+  const [giftPayBanner, setGiftPayBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [isGiftPayModalOpen, setIsGiftPayModalOpen] = useState(false);
+  const [giftPayModalMode, setGiftPayModalMode] = useState<"add" | "edit">("add");
+  const [giftPayFormData, setGiftPayFormData] = useState<Partial<GiftPayItem>>({});
+  const [giftPayModalErrors, setGiftPayModalErrors] = useState<Record<string, string>>({});
+  const [isSubmittingGiftPay, setIsSubmittingGiftPay] = useState(false);
+  const [deletingGiftPay, setDeletingGiftPay] = useState<GiftPayItem | null>(null);
+  const [isDeletingGiftPay, setIsDeletingGiftPay] = useState(false);
+  const [togglingGiftPayId, setTogglingGiftPayId] = useState<number | null>(null);
+  const [siteSettings, setSiteSettings] = useState<SiteSettingsData | null>(null);
 
-  // Sync all pending donations with Razorpay API
-  async function handleSyncRazorpay() {
-    setSyncingRazorpay(true);
+  // Section 5: Testimonials State (Database `testimonials` table)
+  const [testimonialsList, setTestimonialsList] = useState<TestimonialItem[]>([]);
+  const [testimonialFilter, setTestimonialFilter] = useState<"all" | "active" | "inactive">("all");
+  const [testimonialSearch, setTestimonialSearch] = useState("");
+  const [testimonialBanner, setTestimonialBanner] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  const [isTestimonialModalOpen, setIsTestimonialModalOpen] = useState(false);
+  const [testimonialModalMode, setTestimonialModalMode] = useState<"add" | "edit">("add");
+  const [testimonialFormData, setTestimonialFormData] = useState<Partial<TestimonialItem>>({});
+  const [testimonialModalErrors, setTestimonialModalErrors] = useState<Record<string, string>>({});
+  const [isSubmittingTestimonial, setIsSubmittingTestimonial] = useState(false);
+  const [deletingTestimonial, setDeletingTestimonial] = useState<TestimonialItem | null>(null);
+  const [isDeletingTestimonial, setIsDeletingTestimonial] = useState(false);
+  const [togglingTestimonialId, setTogglingTestimonialId] = useState<number | null>(null);
+
+
+  // Sync all pending donations with Cashfree (and legacy Razorpay) API
+  async function handleSyncGateway() {
+    setSyncingGateway(true);
     try {
       const res = await ngoApi.donations.handle({
-        action: "sync_razorpay",
+        action: "sync_cashfree",
       });
 
       if (res.success) {
         setSyncBanner({
           show: true,
-          message: res.message || "Razorpay sync completed successfully.",
+          message: res.message || "Cashfree sync completed successfully.",
           summary: res.summary,
         });
         await loadData();
       } else {
         setSyncBanner({
           show: true,
-          message: res.message || "Unable to sync with Razorpay gateway.",
+          message: res.message || "Unable to sync with Cashfree gateway.",
         });
       }
     } catch {
       setSyncBanner({
         show: true,
-        message: "Failed to connect to Razorpay sync endpoint. Please verify credentials.",
+        message: "Failed to connect to Cashfree sync endpoint. Please verify credentials.",
       });
     } finally {
-      setSyncingRazorpay(false);
+      setSyncingGateway(false);
     }
   }
 
-  // Sync a single pending donation with Razorpay API
+  // Sync a single pending donation with Cashfree (or legacy Razorpay) API
   async function handleSyncSingle(id: number) {
     setSyncingDonationId(id);
     try {
@@ -169,21 +418,30 @@ export default function AdminDashboard({
       if (res.success) {
         setSyncBanner({
           show: true,
-          message: res.message || "Donation status refreshed from Razorpay.",
+          message: res.message || "Donation status refreshed from payment gateway.",
         });
         await loadData();
         setSelectedDonation((curr) => {
           if (!curr || curr.id !== id) return curr;
+          const synced = res.data as Partial<DonationItem> | undefined;
           return {
             ...curr,
-            payment_status: (res.data?.payment_status as any) || curr.payment_status,
-            admin_notes: res.data?.admin_notes ?? curr.admin_notes,
-            receipt_number: res.data?.receipt_number ?? curr.receipt_number,
+            payment_status: String(synced?.payment_status ?? curr.payment_status ?? "pending"),
+            admin_notes: synced?.admin_notes ?? curr.admin_notes,
+            receipt_number: synced?.receipt_number ?? curr.receipt_number,
           };
+        });
+      } else {
+        setSyncBanner({
+          show: true,
+          message: res.message || "Unable to refresh donation status from gateway.",
         });
       }
     } catch {
-      // ignore
+      setSyncBanner({
+        show: true,
+        message: "Failed to reach gateway sync endpoint.",
+      });
     } finally {
       setSyncingDonationId(null);
     }
@@ -198,11 +456,13 @@ export default function AdminDashboard({
       return;
     }
     if (userStr) {
-      try {
-        setAdminUser(JSON.parse(userStr));
-      } catch {
-        // ignore
-      }
+      setTimeout(() => {
+        try {
+          setAdminUser(JSON.parse(userStr));
+        } catch {
+          // ignore
+        }
+      }, 0);
     }
 
     // Verify token validity against Laravel Sanctum /auth/me
@@ -225,275 +485,396 @@ export default function AdminDashboard({
   // Load live data from Laravel API via single-parameterized shared SDK
   async function loadData() {
     setLoading(true);
+    setLoadError(null);
     try {
-      // 1. Fetch Inquiries via EnquiryService
-      const enqRes = await ngoApi.enquiries.handle({
-        action: "list",
-        filters: { status: enquiryStatusFilter !== "all" ? enquiryStatusFilter : undefined },
-      });
+      // 1. Fetch Inquiries via EnquiryService (when enabled)
+      if (SHOW_INQUIRIES) {
+        const enqRes = await ngoApi.enquiries.handle({
+          action: "list",
+          filters: { status: enquiryStatusFilter !== "all" ? enquiryStatusFilter : undefined },
+        });
 
-      if (enqRes.success && enqRes.data) {
-        setEnquiries(enqRes.data);
-      } else {
-        // High quality fallback sample data matching database seed
-        setEnquiries([
-          {
-            id: 1,
-            type: "csr",
-            name: "Vikramaditya Singhania",
-            email: "vikram.singhania@apexcorp.in",
-            phone: "+91 98201 11223",
-            message: "We would like to partner under our FY 2026-27 CSR allocation for girl-child education infrastructure in Darbhanga.",
-            status: "new",
-            admin_notes: null,
-            ip_address: "103.21.244.2",
-            consent_given: true,
-            resolved_by: null,
-            resolved_at: null,
-            created_at: new Date(Date.now() - 7200000).toISOString(),
-            updated_at: new Date(Date.now() - 7200000).toISOString(),
-          },
-          {
-            id: 2,
-            type: "volunteer",
-            name: "Dr. Ananya Sharma",
-            email: "ananya.sharma@gmail.com",
-            phone: "+91 94312 88776",
-            message: "I am an MBBS graduate from DMCH and would like to conduct free weekend health camps for rural mothers in Benipur block.",
-            status: "reviewed",
-            admin_notes: "Contacted via phone; scheduled introductory briefing call for Saturday.",
-            ip_address: "103.25.130.1",
-            consent_given: true,
-            resolved_by: 1,
-            resolved_at: null,
-            created_at: new Date(Date.now() - 86400000).toISOString(),
-            updated_at: new Date(Date.now() - 18000000).toISOString(),
-          },
-          {
-            id: 3,
-            type: "partner",
-            name: "Dr. Rameshwar Jha",
-            email: "dr.jha@biharhealthinitiative.org",
-            phone: "+91 91234 56789",
-            message: "Proposal to co-organize clean drinking water and nutrition awareness drives across 15 panchayats.",
-            status: "in_progress",
-            admin_notes: "Draft MOU forwarded to legal counsel.",
-            ip_address: "182.72.100.45",
-            consent_given: true,
-            resolved_by: 1,
-            resolved_at: null,
-            created_at: new Date(Date.now() - 172800000).toISOString(),
-            updated_at: new Date(Date.now() - 86400000).toISOString(),
-          },
-          {
-            id: 4,
-            type: "general",
-            name: "Sunita Devi",
-            email: "sunita.darbhanga@rediffmail.com",
-            phone: "+91 70041 23456",
-            message: "How can families in Benipur block register for the tailoring livelihood batch next month?",
-            status: "resolved",
-            admin_notes: "Transferred to Vocational Center Coordinator. Information SMS sent.",
-            ip_address: "49.36.128.90",
-            consent_given: true,
-            resolved_by: 1,
-            resolved_at: new Date(Date.now() - 172800000).toISOString(),
-            created_at: new Date(Date.now() - 345600000).toISOString(),
-            updated_at: new Date(Date.now() - 172800000).toISOString(),
-          },
-        ]);
+        if (enqRes.success && Array.isArray(enqRes.data)) {
+          setEnquiries(enqRes.data as EnquiryItem[]);
+        } else {
+          setEnquiries([]);
+        }
       }
 
       // 2. Fetch Donations via DonationService
-      const donRes = await ngoApi.donations.handle({
-        action: "list",
-        filters: { status: donationStatusFilter !== "all" ? donationStatusFilter : undefined },
-      });
+      const allDonations = await fetchAllDonations();
+      setDonationsIncomplete(allDonations?.incomplete ?? false);
 
-      if (donRes.success && donRes.data) {
-        setDonations(donRes.data);
+      if (allDonations) {
+        setDonations(allDonations.rows);
       } else {
-        setDonations([
-          {
-            id: 1,
-            reference: "DN-20261005-A18F9C",
-            amount: 25000,
-            currency: "INR",
-            designation: "education",
-            donor_name: "Rajesh K. Verma",
-            donor_email: "rajesh.verma@techsolutions.in",
-            donor_phone: "+91 98110 55443",
-            wants_80g: true,
-            pan_masked: "••••••891A",
-            donor_address: "Flat 402, Oakwood Heights, Indirapuram, Ghaziabad, UP",
-            is_indian_citizen: true,
-            consent_updates: true,
-            payment_status: "verified",
-            payment_method: "upi",
-            transaction_id: "UPI-428901182",
-            receipt_number: "RCPT-2026-0041",
-            verified_by: 1,
-            verified_at: new Date(Date.now() - 172800000).toISOString(),
-            admin_notes: "Bank statement verified.",
-            created_at: new Date(Date.now() - 259200000).toISOString(),
-          },
-          {
-            id: 2,
-            reference: "DN-20261006-B82C11",
-            amount: 100000,
-            currency: "INR",
-            designation: "health",
-            donor_name: "Kavita Chidambaram",
-            donor_email: "kavita.c@meridianventures.com",
-            donor_phone: "+91 98400 33221",
-            wants_80g: true,
-            pan_masked: "••••••442K",
-            donor_address: "14 Boat Club Road, RA Puram, Chennai, Tamil Nadu",
-            is_indian_citizen: true,
-            consent_updates: true,
-            payment_status: "verified",
-            payment_method: "offline_bank_transfer",
-            transaction_id: "NEFT-SBI-0091823",
-            receipt_number: "RCPT-2026-0042",
-            verified_by: 1,
-            verified_at: new Date(Date.now() - 86400000).toISOString(),
-            admin_notes: "Direct RTGS credit confirmed by branch manager.",
-            created_at: new Date(Date.now() - 172800000).toISOString(),
-          },
-          {
-            id: 3,
-            reference: "DN-20261007-C37D45",
-            amount: 5000,
-            currency: "INR",
-            designation: "livelihoods",
-            donor_name: "Amitabh Sengupta",
-            donor_email: "asengupta@kolkatamail.com",
-            donor_phone: "+91 98311 22334",
-            wants_80g: true,
-            pan_masked: "••••••109C",
-            donor_address: "7B Southern Avenue, Kolkata 700029",
-            is_indian_citizen: true,
-            consent_updates: false,
-            payment_status: "verified",
-            payment_method: "razorpay",
-            transaction_id: "pay_K72d9a10bc3",
-            receipt_number: "RCPT-2026-0043",
-            verified_by: 1,
-            verified_at: new Date(Date.now() - 86400000).toISOString(),
-            admin_notes: "Payment settled via gateway.",
-            created_at: new Date(Date.now() - 86400000).toISOString(),
-          },
-          {
-            id: 4,
-            reference: "DN-20261008-E94A72",
-            amount: 15000,
-            currency: "INR",
-            designation: "environment",
-            donor_name: "Pooja Aggarwal",
-            donor_email: "pooja.aggarwal@innovate.org",
-            donor_phone: "+91 99100 88224",
-            wants_80g: false,
-            pan_masked: null,
-            donor_address: null,
-            is_indian_citizen: true,
-            consent_updates: true,
-            payment_status: "verified",
-            payment_method: "razorpay",
-            transaction_id: "pay_K81d9f0011b",
-            receipt_number: "RCPT-2026-0044",
-            verified_by: 1,
-            verified_at: new Date(Date.now() - 10800000).toISOString(),
-            admin_notes: "Payment settled via gateway.",
-            created_at: new Date(Date.now() - 10800000).toISOString(),
-          },
-          {
-            id: 6,
-            reference: "DN-20261008-E54498",
-            amount: 1000,
-            currency: "INR",
-            designation: "education",
-            donor_name: "Md Rashid",
-            donor_email: "mrrashidsaikh0365@gmail.com",
-            donor_phone: "+91 97716 48972",
-            wants_80g: true,
-            pan_masked: "••••••343J",
-            donor_address: "Mohannagar, Darbhanga, Bihar 846004",
-            is_indian_citizen: true,
-            consent_updates: true,
-            payment_status: "failed",
-            payment_method: "razorpay",
-            transaction_id: "order_gatxvv1dzftlko",
-            receipt_number: null,
-            verified_by: null,
-            verified_at: null,
-            admin_notes: "Payment Declined/Failed: Your payment has been cancelled. Try again or complete the payment later. [Code: BAD_REQUEST_ERROR]",
-            created_at: new Date(Date.now() - 3600000).toISOString(),
-          },
-          {
-            id: 5,
-            reference: "DN-20261008-P8812A",
-            amount: 2500,
-            currency: "INR",
-            designation: "health",
-            donor_name: "Rashid Shaikh",
-            donor_email: "mrrashidsaikh0365@gmail.com",
-            donor_phone: "+91 97716 48972",
-            wants_80g: true,
-            pan_masked: "••••••891A",
-            donor_address: "Darbhanga, Bihar",
-            is_indian_citizen: true,
-            consent_updates: true,
-            payment_status: "pending",
-            payment_method: "razorpay",
-            transaction_id: "order_pen98112817a",
-            receipt_number: null,
-            verified_by: null,
-            verified_at: null,
-            admin_notes: "Razorpay Checkout session initiated. Awaiting customer confirmation.",
-            created_at: new Date(Date.now() - 1800000).toISOString(),
-          },
-        ]);
+        setDonations([]);
+        setLoadError("Unable to load live donations from the API server. Please verify the backend is running.");
       }
 
-      // 3. Totals
-      const totRes = await ngoApi.donations.handle({ action: "totals" });
-      if (totRes.success && totRes.data) {
-        setDonationTotals(totRes.data.totals);
-      }
-
-      // 4. Fetch Programs via ProgramService from database `programms` table
+      // 3. Fetch Programs via ProgramService from database `programms` table
       try {
         const progRes = await ngoApi.programs.handle({
           action: "list",
           filters: { status: "all" },
         });
-        if (progRes.success && progRes.data) {
+        if (progRes.success && Array.isArray(progRes.data)) {
           setProgramsList(progRes.data);
         }
       } catch {
         // keep local data on glitch
       }
+
+      // 4. Fetch GiftPay Cards from database `gift_pays` table
+      try {
+        const giftRes = await ngoApi.giftPays.handle({
+          action: "list",
+          filters: { status: "all" },
+        });
+        if (giftRes.success && Array.isArray(giftRes.data)) {
+          setGiftPaysList(giftRes.data);
+        }
+      } catch {
+        // ignore glitch
+      }
+
+      // 5. Fetch Organisation Receipt & Compliance settings
+      try {
+        const settingsRes = await ngoApi.siteSettings.get();
+        if (settingsRes.success && settingsRes.data) {
+          setSiteSettings(settingsRes.data);
+        }
+      } catch {
+        // ignore glitch
+      }
+
+      // 6. Fetch Testimonials from database `testimonials` table
+      try {
+        const testimonialRes = await ngoApi.testimonials.handle({
+          action: "list",
+          filters: { status: "all" },
+        });
+        if (testimonialRes.success && Array.isArray(testimonialRes.data)) {
+          setTestimonialsList(testimonialRes.data);
+        }
+      } catch {
+        // ignore glitch
+      }
     } catch {
-      // Error handled cleanly with fallback
+      setLoadError("Unable to connect to the API server. Please check your network and retry.");
     } finally {
       setLoading(false);
     }
   }
 
   async function reloadPrograms() {
-    setLoadingPrograms(true);
     try {
       const res = await ngoApi.programs.handle({
         action: "list",
         filters: { status: "all" },
       });
-      if (res.success && res.data) {
+      if (res.success && Array.isArray(res.data)) {
         setProgramsList(res.data);
       }
     } catch {
       // ignore
+    }
+  }
+
+  async function reloadGiftPays() {
+    try {
+      const res = await ngoApi.giftPays.handle({
+        action: "list",
+        filters: { status: "all" },
+      });
+      if (res.success && Array.isArray(res.data)) {
+        setGiftPaysList(res.data);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleOpenAddGiftPay() {
+    setGiftPayModalMode("add");
+    setGiftPayFormData({
+      amount: 500,
+      covers: "",
+      covers_hi: "",
+      programme_slug: programsList[0]?.slug || "education",
+      status: "active",
+      sort_order: giftPaysList.length + 1,
+    });
+    setGiftPayModalErrors({});
+    setIsGiftPayModalOpen(true);
+  }
+
+  function handleOpenEditGiftPay(item: GiftPayItem) {
+    setGiftPayModalMode("edit");
+    setGiftPayFormData({
+      id: item.id,
+      amount: item.amount,
+      covers: item.covers,
+      covers_hi: item.covers_hi || "",
+      programme_slug: item.programme_slug,
+      status: item.status,
+      sort_order: item.sort_order,
+    });
+    setGiftPayModalErrors({});
+    setIsGiftPayModalOpen(true);
+  }
+
+  async function handleSaveGiftPay(e: React.FormEvent) {
+    e.preventDefault();
+    const errors: Record<string, string> = {};
+    const amt = Number(giftPayFormData.amount);
+    if (!amt || Number.isNaN(amt) || amt < 100) errors.amount = "Enter a valid amount (minimum ₹100)";
+    if (!giftPayFormData.covers?.trim()) errors.covers = "Description is required";
+    if (!giftPayFormData.programme_slug?.trim()) errors.programme_slug = "Target programme is required";
+
+    if (Object.keys(errors).length > 0) {
+      setGiftPayModalErrors(errors);
+      return;
+    }
+
+    setIsSubmittingGiftPay(true);
+    try {
+      const payload = {
+        amount: amt,
+        covers: giftPayFormData.covers?.trim(),
+        covers_hi: giftPayFormData.covers_hi?.trim() || null,
+        programme_slug: giftPayFormData.programme_slug?.trim(),
+        status: giftPayFormData.status || "active",
+        sort_order: Number(giftPayFormData.sort_order ?? 0),
+      };
+      const res =
+        giftPayModalMode === "add"
+          ? await ngoApi.giftPays.handle({ action: "create", payload })
+          : await ngoApi.giftPays.handle({ action: "update", id: giftPayFormData.id, payload });
+
+      if (res.success) {
+        setIsGiftPayModalOpen(false);
+        await reloadGiftPays();
+        setGiftPayBanner({
+          type: "success",
+          message:
+            giftPayModalMode === "add"
+              ? `New ₹${amt.toLocaleString("en-IN")} GiftPay card created.`
+              : `GiftPay card (₹${amt.toLocaleString("en-IN")}) updated successfully.`,
+        });
+        setTimeout(() => setGiftPayBanner(null), 4000);
+      } else {
+        setGiftPayModalErrors({ form: res.message || "Failed to save GiftPay card." });
+      }
+    } catch (err: unknown) {
+      setGiftPayModalErrors({ form: err instanceof Error ? err.message : "Request failed. Please check network." });
     } finally {
-      setLoadingPrograms(false);
+      setIsSubmittingGiftPay(false);
+    }
+  }
+
+  async function handleToggleGiftPayStatus(item: GiftPayItem) {
+    setTogglingGiftPayId(item.id);
+    const nextStatus = item.status === "active" ? "inactive" : "active";
+    try {
+      const res = await ngoApi.giftPays.handle({
+        action: "update_status",
+        id: item.id,
+        status: nextStatus,
+      });
+      if (res.success) {
+        setGiftPaysList((prev) =>
+          prev.map((g) => (g.id === item.id ? { ...g, status: nextStatus } : g))
+        );
+        setGiftPayBanner({
+          type: "success",
+          message: `₹${item.amount.toLocaleString("en-IN")} card marked as ${nextStatus.toUpperCase()}.`,
+        });
+        setTimeout(() => setGiftPayBanner(null), 3500);
+      } else {
+        setGiftPayBanner({ type: "error", message: res.message || "Failed to update GiftPay status." });
+      }
+    } catch {
+      setGiftPayBanner({ type: "error", message: "Network error while updating status." });
+    } finally {
+      setTogglingGiftPayId(null);
+    }
+  }
+
+  async function handleDeleteGiftPay() {
+    if (!deletingGiftPay) return;
+    setIsDeletingGiftPay(true);
+    try {
+      const res = await ngoApi.giftPays.handle({
+        action: "delete",
+        id: deletingGiftPay.id,
+      });
+      if (res.success) {
+        setGiftPaysList((prev) => prev.filter((g) => g.id !== deletingGiftPay.id));
+        setDeletingGiftPay(null);
+        setGiftPayBanner({
+          type: "success",
+          message: `₹${deletingGiftPay.amount.toLocaleString("en-IN")} GiftPay card deleted.`,
+        });
+        setTimeout(() => setGiftPayBanner(null), 4000);
+      } else {
+        setGiftPayBanner({ type: "error", message: res.message || "Failed to delete GiftPay card." });
+      }
+    } catch (err: unknown) {
+      setGiftPayBanner({ type: "error", message: err instanceof Error ? err.message : "Error deleting GiftPay card." });
+    } finally {
+      setIsDeletingGiftPay(false);
+    }
+  }
+
+  async function reloadTestimonials() {
+    try {
+      const res = await ngoApi.testimonials.handle({
+        action: "list",
+        filters: { status: "all" },
+      });
+      if (res.success && Array.isArray(res.data)) {
+        setTestimonialsList(res.data);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function handleOpenAddTestimonial() {
+    setTestimonialModalMode("add");
+    setTestimonialFormData({
+      name: "",
+      name_hi: "",
+      role: "",
+      role_hi: "",
+      quote: "",
+      quote_hi: "",
+      status: "active",
+      sort_order: testimonialsList.length + 1,
+    });
+    setTestimonialModalErrors({});
+    setIsTestimonialModalOpen(true);
+  }
+
+  function handleOpenEditTestimonial(item: TestimonialItem) {
+    setTestimonialModalMode("edit");
+    setTestimonialFormData({
+      id: item.id,
+      name: item.name,
+      name_hi: item.name_hi || "",
+      role: item.role,
+      role_hi: item.role_hi || "",
+      quote: item.quote,
+      quote_hi: item.quote_hi || "",
+      status: item.status,
+      sort_order: item.sort_order,
+    });
+    setTestimonialModalErrors({});
+    setIsTestimonialModalOpen(true);
+  }
+
+  async function handleSaveTestimonial(e: React.FormEvent) {
+    e.preventDefault();
+    const errors: Record<string, string> = {};
+    if (!testimonialFormData.name?.trim()) errors.name = "Author name is required";
+    if (!testimonialFormData.role?.trim()) errors.role = "Role / organisation is required";
+    if (!testimonialFormData.quote?.trim()) errors.quote = "Testimonial quote is required";
+
+    if (Object.keys(errors).length > 0) {
+      setTestimonialModalErrors(errors);
+      return;
+    }
+
+    setIsSubmittingTestimonial(true);
+    try {
+      const payload = {
+        name: testimonialFormData.name?.trim(),
+        name_hi: testimonialFormData.name_hi?.trim() || null,
+        role: testimonialFormData.role?.trim(),
+        role_hi: testimonialFormData.role_hi?.trim() || null,
+        quote: testimonialFormData.quote?.trim(),
+        quote_hi: testimonialFormData.quote_hi?.trim() || null,
+        status: testimonialFormData.status || "active",
+        sort_order: Number(testimonialFormData.sort_order ?? 0),
+      };
+      const res =
+        testimonialModalMode === "add"
+          ? await ngoApi.testimonials.handle({ action: "create", payload })
+          : await ngoApi.testimonials.handle({ action: "update", id: testimonialFormData.id, payload });
+
+      if (res.success) {
+        setIsTestimonialModalOpen(false);
+        await reloadTestimonials();
+        setTestimonialBanner({
+          type: "success",
+          message:
+            testimonialModalMode === "add"
+              ? `Testimonial from "${payload.name}" added.`
+              : `Testimonial from "${payload.name}" updated successfully.`,
+        });
+        setTimeout(() => setTestimonialBanner(null), 4000);
+      } else {
+        setTestimonialModalErrors({ form: res.message || "Failed to save testimonial." });
+      }
+    } catch (err: unknown) {
+      setTestimonialModalErrors({ form: err instanceof Error ? err.message : "Request failed. Please check network." });
+    } finally {
+      setIsSubmittingTestimonial(false);
+    }
+  }
+
+  async function handleToggleTestimonialStatus(item: TestimonialItem) {
+    setTogglingTestimonialId(item.id);
+    const nextStatus = item.status === "active" ? "inactive" : "active";
+    try {
+      const res = await ngoApi.testimonials.handle({
+        action: "update_status",
+        id: item.id,
+        status: nextStatus,
+      });
+      if (res.success) {
+        setTestimonialsList((prev) =>
+          prev.map((t) => (t.id === item.id ? { ...t, status: nextStatus } : t))
+        );
+        setTestimonialBanner({
+          type: "success",
+          message: `Testimonial from "${item.name}" marked as ${nextStatus}.`,
+        });
+        setTimeout(() => setTestimonialBanner(null), 3500);
+      } else {
+        setTestimonialBanner({ type: "error", message: res.message || "Failed to update testimonial status." });
+      }
+    } catch {
+      setTestimonialBanner({ type: "error", message: "Network error while updating status." });
+    } finally {
+      setTogglingTestimonialId(null);
+    }
+  }
+
+  async function handleDeleteTestimonial() {
+    if (!deletingTestimonial) return;
+    setIsDeletingTestimonial(true);
+    try {
+      const res = await ngoApi.testimonials.handle({
+        action: "delete",
+        id: deletingTestimonial.id,
+      });
+      if (res.success) {
+        setTestimonialsList((prev) => prev.filter((t) => t.id !== deletingTestimonial.id));
+        setDeletingTestimonial(null);
+        setTestimonialBanner({
+          type: "success",
+          message: `Testimonial from "${deletingTestimonial.name}" deleted.`,
+        });
+        setTimeout(() => setTestimonialBanner(null), 4000);
+      } else {
+        setTestimonialBanner({ type: "error", message: res.message || "Failed to delete testimonial." });
+      }
+    } catch (err: unknown) {
+      setTestimonialBanner({ type: "error", message: err instanceof Error ? err.message : "Error deleting testimonial." });
+    } finally {
+      setIsDeletingTestimonial(false);
     }
   }
 
@@ -521,10 +902,10 @@ export default function AdminDashboard({
           message: res.message || "Failed to update program status.",
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setProgramBanner({
         type: "error",
-        message: err.message || "Failed to update program status.",
+        message: err instanceof Error ? err.message : "Failed to update program status.",
       });
     } finally {
       setTogglingProgramId(null);
@@ -605,8 +986,8 @@ export default function AdminDashboard({
           setProgramModalErrors({ form: res.message || "Failed to update program." });
         }
       }
-    } catch (err: any) {
-      setProgramModalErrors({ form: err.message || "Request failed. Please check network." });
+    } catch (err: unknown) {
+      setProgramModalErrors({ form: err instanceof Error ? err.message : "Request failed. Please check network." });
     } finally {
       setIsSubmittingProgram(false);
     }
@@ -634,10 +1015,10 @@ export default function AdminDashboard({
           message: res.message || "Failed to delete program.",
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setProgramBanner({
         type: "error",
-        message: err.message || "Error deleting program.",
+        message: err instanceof Error ? err.message : "Error deleting program.",
       });
     } finally {
       setIsDeletingProgram(false);
@@ -649,15 +1030,17 @@ export default function AdminDashboard({
     if (!selectedEnquiry) return;
     setUpdatingEnquiry(true);
     try {
-      await ngoApi.enquiries.handle({
+      const res = await ngoApi.enquiries.handle({
         action: "update_status",
         id: selectedEnquiry.id,
         statusUpdate: { status: newStatus },
       });
-      setEnquiries((prev) =>
-        prev.map((item) => (item.id === selectedEnquiry.id ? { ...item, status: newStatus as any } : item))
-      );
-      setSelectedEnquiry(null);
+      if (res.success) {
+        setEnquiries((prev) =>
+          prev.map((item) => (item.id === selectedEnquiry.id ? { ...item, status: newStatus as EnquiryItem["status"] } : item))
+        );
+        setSelectedEnquiry(null);
+      }
     } finally {
       setUpdatingEnquiry(false);
     }
@@ -675,40 +1058,12 @@ export default function AdminDashboard({
     }
   }
 
-  // Program badge for the 4 official programmes: Study (Education), Health, Women Livelihoods, Environment
+  // Dynamic programme badge resolved from DB programmes + central config palette
   const getProgramBadge = (designation?: string) => {
-    const d = (designation || "").toLowerCase();
-    if (d === "education") {
-      return (
-        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-800 border border-blue-200 inline-flex items-center gap-1 shadow-2xs">
-          <span>📚</span> Study (Education)
-        </span>
-      );
-    }
-    if (d === "health") {
-      return (
-        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 inline-flex items-center gap-1 shadow-2xs">
-          <span>🩺</span> Health
-        </span>
-      );
-    }
-    if (d === "livelihoods") {
-      return (
-        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-800 border border-purple-200 inline-flex items-center gap-1 shadow-2xs">
-          <span>🧵</span> Women Livelihoods
-        </span>
-      );
-    }
-    if (d === "environment") {
-      return (
-        <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-teal-50 text-teal-800 border border-teal-200 inline-flex items-center gap-1 shadow-2xs">
-          <span>🌱</span> Environment
-        </span>
-      );
-    }
+    const meta = resolveProgramMeta(designation, programsList);
     return (
-      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-800 border border-blue-200 inline-flex items-center gap-1 shadow-2xs">
-        <span>📚</span> Study (Education)
+      <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1 shadow-2xs ${meta.badgeClass}`}>
+        <span>{meta.emoji}</span> {meta.title}
       </span>
     );
   };
@@ -724,8 +1079,22 @@ export default function AdminDashboard({
     return matchesStatus && matchesSearch;
   });
 
-  const filteredDonations = donations.filter((d) => {
-    const matchesStatus = donationStatusFilter === "all" || d.payment_status === donationStatusFilter;
+  const matchesProgramFilter = (d: DonationItem, programSlug: string) => {
+    if (programSlug === "all") return true;
+    const des = (d.designation || "").toLowerCase();
+    const target = programSlug.toLowerCase();
+    return des === target || (target === "environment" && des === "general");
+  };
+
+  const programScopedDonations =
+    donationProgramFilter === "all"
+      ? donations
+      : donations.filter((d) => matchesProgramFilter(d, donationProgramFilter));
+
+  const filteredDonations = programScopedDonations.filter((d) => {
+    const matchesStatus =
+      donationStatusFilter === "all" ||
+      (donationStatusFilter === "80g" ? d.wants_80g : d.payment_status === donationStatusFilter);
     if (!donationSearch.trim()) return matchesStatus;
 
     const query = donationSearch.trim().toLowerCase();
@@ -754,34 +1123,124 @@ export default function AdminDashboard({
     return matchesStatus && matchesSearch;
   });
 
+  // The list can get shorter after a refresh, so never stay on a page that no longer exists
+  const currentDonationPage = Math.min(
+    donationPage,
+    Math.max(1, Math.ceil(filteredDonations.length / DONATIONS_PER_PAGE))
+  );
+  const pagedDonations = filteredDonations.slice(
+    (currentDonationPage - 1) * DONATIONS_PER_PAGE,
+    currentDonationPage * DONATIONS_PER_PAGE
+  );
+
+  function goToDonationPage(page: number) {
+    setDonationPage(page);
+    donationListRef.current?.scrollIntoView({ block: "start" });
+  }
+
+  // From a summary card: filter the list, and bring it into view when it is low on the screen (phones)
+  function openDonations(filter: DonationFilter) {
+    setDonationStatusFilter(filter);
+    const listTop = donationListRef.current?.getBoundingClientRect().top ?? 0;
+    if (listTop > window.innerHeight * 0.8) {
+      donationToolbarRef.current?.scrollIntoView({ block: "start" });
+    }
+  }
+
   const totalVerifiedSum = donations
     .filter((d) => d.payment_status === "verified")
-    .reduce((sum, d) => sum + Number(d.amount), 0);
-
-  const totalPendingSum = donations
-    .filter((d) => d.payment_status === "pending")
-    .reduce((sum, d) => sum + Number(d.amount), 0);
-
-  const totalFailedSum = donations
-    .filter((d) => d.payment_status === "failed")
     .reduce((sum, d) => sum + Number(d.amount), 0);
 
   const pendingCount = donations.filter((d) => d.payment_status === "pending").length;
   const failedCount = donations.filter((d) => d.payment_status === "failed").length;
   const verifiedCount = donations.filter((d) => d.payment_status === "verified").length;
-  const tax80gCount = donations.filter((d) => d.wants_80g).length;
+
+  const programFilterOptions = (() => {
+    const base =
+      programsList.length > 0
+        ? programsList.map((p) => ({ slug: p.slug, title: p.title }))
+        : [
+            { slug: "education", title: "Education" },
+            { slug: "health", title: "Health" },
+            { slug: "livelihoods", title: "Women's Livelihoods" },
+            { slug: "environment", title: "Environment" },
+          ];
+    const seen = new Set(base.map((p) => p.slug.toLowerCase()));
+    for (const d of donations) {
+      const des = (d.designation || "").trim();
+      if (!des) continue;
+      const low = des.toLowerCase();
+      if (low === "general" && seen.has("environment")) continue;
+      if (!seen.has(low)) {
+        seen.add(low);
+        base.push({ slug: des, title: des.charAt(0).toUpperCase() + des.slice(1) });
+      }
+    }
+    if (donationProgramFilter !== "all" && !seen.has(donationProgramFilter.toLowerCase())) {
+      base.push({
+        slug: donationProgramFilter,
+        title: donationProgramFilter.charAt(0).toUpperCase() + donationProgramFilter.slice(1),
+      });
+    }
+    return base.map((p) => {
+      const rows = donations.filter((d) => matchesProgramFilter(d, p.slug));
+      const paidSum = rows
+        .filter((d) => d.payment_status === "verified")
+        .reduce((sum, d) => sum + Number(d.amount || 0), 0);
+      return { slug: p.slug, title: p.title, count: rows.length, paidSum };
+    });
+  })();
+
+  const selectedProgramOption = programFilterOptions.find(
+    (p) => p.slug.toLowerCase() === donationProgramFilter.toLowerCase()
+  );
+
+  const scopedPendingCount = programScopedDonations.filter((d) => d.payment_status === "pending").length;
+  const scopedFailedCount = programScopedDonations.filter((d) => d.payment_status === "failed").length;
+  const scopedVerifiedCount = programScopedDonations.filter((d) => d.payment_status === "verified").length;
+  const scopedTax80gCount = programScopedDonations.filter((d) => d.wants_80g).length;
+  const donationFilters = [
+    { key: "all", label: "All Donations", count: programScopedDonations.length },
+    { key: "verified", label: "Paid", count: scopedVerifiedCount },
+    { key: "pending", label: "Pending", count: scopedPendingCount },
+    { key: "failed", label: "Failed", count: scopedFailedCount },
+    { key: "80g", label: "80G", count: scopedTax80gCount },
+  ];
 
   return (
-    <div className="min-h-screen flex bg-[#f8fafc] text-slate-700 font-sans relative selection:bg-gold-light selection:text-navy">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip flex bg-[#f8fafc] text-slate-700 font-sans relative selection:bg-gold-light selection:text-navy">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileSidebarOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-slate-900/50 backdrop-blur-xs lg:hidden"
+          onClick={() => setMobileSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
+
       {/* ========================================================================= */}
-      {/* PERMANENT FULL-WIDTH SIDEBAR (Clean Pure White Aesthetic, Always Open)     */}
+      {/* SIDEBAR (Mobile Drawer; Hover-Expand & Pin/Unpin Fixed Rail on Desktop)   */}
       {/* ========================================================================= */}
       <aside
-        className="fixed top-0 bottom-0 left-0 z-40 bg-white text-slate-700 border-r border-slate-200 w-64 flex flex-col justify-between shadow-xs select-none"
+        onMouseEnter={() => {
+          if (!sidebarPinned && typeof window !== "undefined" && window.innerWidth >= 1024) {
+            setSidebarHovered(true);
+          }
+        }}
+        onMouseLeave={() => setSidebarHovered(false)}
+        className={`fixed top-0 bottom-0 left-0 z-40 bg-white text-slate-700 border-r border-slate-200 flex flex-col justify-between select-none w-64 ${
+          sidebarReady ? "transition-[width,box-shadow,transform] duration-200 ease-out" : ""
+        } ${
+          sidebarExpanded ? "lg:w-64" : "lg:w-[76px]"
+        } ${
+          !sidebarPinned && sidebarHovered ? "lg:shadow-2xl" : "shadow-xl lg:shadow-xs"
+        } ${
+          mobileSidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"
+        }`}
         aria-label="Executive Navigation Sidebar"
       >
         {/* Brand Header */}
-        <div className="h-16 px-4 flex items-center border-b border-slate-100 shrink-0 bg-slate-50/70">
+        <div className={`h-16 px-4 flex items-center justify-between gap-2 border-b border-slate-100 shrink-0 bg-slate-50/70 ${!sidebarExpanded ? "lg:px-2 lg:justify-center" : ""}`}>
           <div className="flex items-center space-x-3 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-white p-1 shadow-xs border border-slate-200/80 shrink-0 flex items-center justify-center">
               <img
@@ -790,72 +1249,74 @@ export default function AdminDashboard({
                 className="w-full h-full object-contain"
               />
             </div>
-            <div className="whitespace-nowrap min-w-0">
+            <div className={`whitespace-nowrap min-w-0 ${!sidebarExpanded ? "lg:hidden" : ""}`}>
               <h2 className="font-bold text-sm tracking-wide text-slate-900 leading-tight">
                 Radiant India
               </h2>
-              <p className="text-[10px] text-gold-dark font-semibold tracking-wider uppercase">
-                Admin Command
-              </p>
             </div>
           </div>
+          {sidebarExpanded && (
+            <button
+              type="button"
+              onClick={toggleSidebarPin}
+              className="hidden lg:flex w-8 h-8 items-center justify-center bg-transparent text-slate-400 hover:text-slate-500 transition cursor-pointer shrink-0"
+              aria-label={sidebarPinned ? "Unpin sidebar" : "Pin sidebar"}
+              aria-pressed={sidebarPinned}
+              title={sidebarPinned ? "Unpin sidebar (open on hover)" : "Pin sidebar open"}
+            >
+              <AdminIcon
+                name="pin"
+                filled={sidebarPinned}
+                className={`w-4 h-4 transition-transform duration-200 ${sidebarPinned ? "" : "rotate-45"}`}
+              />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setMobileSidebarOpen(false)}
+            className="lg:hidden w-8 h-8 rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 flex items-center justify-center text-lg font-bold transition cursor-pointer shrink-0"
+            aria-label="Close navigation menu"
+          >
+            &times;
+          </button>
         </div>
 
         {/* Primary Navigation Links */}
-        <div className="flex-1 py-4 px-3 space-y-1.5 overflow-y-auto overflow-x-hidden">
-          {/* Nav 1: Dashboard (Executive Command Center) */}
-          <button
-            onClick={() => navigateTab("dashboard")}
-            className={`w-full flex items-center rounded-xl px-3 py-2.5 transition-colors cursor-pointer ${
-              activeTab === "dashboard"
-                ? "bg-slate-900 text-white font-semibold shadow-xs"
-                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-            }`}
-            title="Executive Dashboard"
-          >
-            <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-              activeTab === "dashboard" ? "text-gold-light" : "text-slate-500"
-            }`}>
-              {/* Universal 4-quadrant Dashboard Icon */}
-              <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 5a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1V5zM14 5a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1V5zM4 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H5a1 1 0 01-1-1v-4zM14 15a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z" />
-              </svg>
-            </div>
-            <div className="ml-2.5 flex-1 flex items-center justify-between whitespace-nowrap overflow-hidden">
-              <span className="text-xs font-semibold">Dashboard</span>
-              <span className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.8)]"></span>
-            </div>
-          </button>
+        <div className={`flex-1 py-4 px-3 space-y-1.5 overflow-y-auto overflow-x-hidden ${!sidebarExpanded ? "lg:px-2" : ""}`}>
+          {ADMIN_NAV_ITEMS.map((nav) => {
+            const isCurrent = activeTab === nav.id;
+            return (
+              <button
+                key={nav.id}
+                onClick={() => navigateTab(nav.id)}
+                className={`w-full flex items-center rounded-xl px-3 py-2.5 transition-colors cursor-pointer ${
+                  !sidebarExpanded ? "lg:px-0 lg:justify-center" : ""
+                } ${
+                  isCurrent
+                    ? "bg-slate-900 text-white font-semibold shadow-xs"
+                    : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+                }`}
+                title={nav.title}
+              >
+                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                  isCurrent ? "text-gold-light" : "text-slate-500"
+                }`}>
+                  <AdminIcon name={nav.icon} className="w-5 h-5 shrink-0" />
+                </div>
+                <div className={`ml-2.5 flex-1 flex items-center justify-between whitespace-nowrap overflow-hidden ${!sidebarExpanded ? "lg:hidden" : ""}`}>
+                  <span className="text-xs font-semibold">{nav.label}</span>
+                </div>
+              </button>
+            );
+          })}
 
-          {/* Nav 2: Donations */}
-          <button
-            onClick={() => navigateTab("amount")}
-            className={`w-full flex items-center rounded-xl px-3 py-2.5 transition-colors cursor-pointer ${
-              activeTab === "amount"
-                ? "bg-slate-900 text-white font-semibold shadow-xs"
-                : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
-            }`}
-            title="Donations"
-          >
-            <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-              activeTab === "amount" ? "text-gold-light" : "text-slate-500"
-            }`}>
-              {/* Currency / Rupee Coin Icon */}
-              <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-            </div>
-            <div className="ml-2.5 flex-1 flex items-center justify-between whitespace-nowrap overflow-hidden">
-              <span className="text-xs font-semibold">Donations</span>
-            </div>
-          </button>
-
-
-          {/* Nav 3: Inquiries & CSR */}
+          {/* Inquiries & CSR */}
           {SHOW_INQUIRIES && (
             <button
-              onClick={() => setActiveTab("inquiries")}
+              onClick={() => navigateTab("inquiries")}
               className={`w-full flex items-center rounded-xl px-3 py-2.5 transition-colors cursor-pointer ${
+                !sidebarExpanded ? "lg:px-0 lg:justify-center" : ""
+              } ${
                 activeTab === "inquiries"
                   ? "bg-slate-900 text-white font-semibold shadow-xs"
                   : "text-slate-600 hover:bg-slate-100 hover:text-slate-900"
@@ -865,11 +1326,9 @@ export default function AdminDashboard({
               <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
                 activeTab === "inquiries" ? "text-gold-light" : "text-slate-500"
               }`}>
-                <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-                </svg>
+                <AdminIcon name="inquiries" className="w-5 h-5 shrink-0" />
               </div>
-              <div className="ml-2.5 flex-1 flex items-center justify-between whitespace-nowrap overflow-hidden">
+              <div className={`ml-2.5 flex-1 flex items-center justify-between whitespace-nowrap overflow-hidden ${!sidebarExpanded ? "lg:hidden" : ""}`}>
                 <span className="text-xs font-semibold">Inquiries & CSR</span>
                 <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
                   activeTab === "inquiries"
@@ -886,18 +1345,18 @@ export default function AdminDashboard({
           <div className="pt-3 border-t border-slate-100 space-y-1.5">
             {/* Visit Live Public Portal */}
             <a
-              href="http://localhost:3000/ngo/"
+              href={`${PUBLIC_SITE_URL}/`}
               target="_blank"
               rel="noopener noreferrer"
-              className="w-full flex items-center rounded-xl px-3 py-2.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+              className={`w-full flex items-center rounded-xl px-3 py-2.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer ${
+                !sidebarExpanded ? "lg:px-0 lg:justify-center" : ""
+              }`}
               title="Open Live Public Portal"
             >
               <div className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 bg-slate-100 text-slate-600">
-                <svg className="w-5 h-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                </svg>
+                <AdminIcon name="publicPortal" className="w-5 h-5 shrink-0" />
               </div>
-              <div className="ml-2.5 flex-1 whitespace-nowrap overflow-hidden text-left">
+              <div className={`ml-2.5 flex-1 whitespace-nowrap overflow-hidden text-left ${!sidebarExpanded ? "lg:hidden" : ""}`}>
                 <span className="text-xs font-semibold block">Public Portal</span>
                 <span className="text-[10px] text-slate-400 block">External site &rarr;</span>
               </div>
@@ -906,78 +1365,229 @@ export default function AdminDashboard({
         </div>
 
         {/* User Session Profile & Logout */}
-        <div className="p-3 border-t border-slate-100 bg-slate-50/80 shrink-0 overflow-hidden">
-          <div className="flex items-center space-x-3">
-            <div className="w-9 h-9 rounded-full bg-slate-800 text-gold-light font-bold flex items-center justify-center text-xs shrink-0 shadow-xs border border-slate-200">
-              {adminUser?.name ? adminUser.name.split(" ").map((n) => n[0]).join("").slice(0, 2) : "SA"}
-            </div>
-            <div className="flex-1 whitespace-nowrap overflow-hidden min-w-0">
-              <p className="text-xs font-bold text-slate-900 truncate">{adminUser?.name || "Super Admin"}</p>
-              <p className="text-[10px] text-slate-500 truncate">{adminUser?.email || "admin@radiantfoundation.org"}</p>
-            </div>
+        <div className={`p-3 border-t border-slate-100 bg-slate-50/80 shrink-0 overflow-hidden ${!sidebarExpanded ? "lg:p-2" : ""}`}>
+          <div className={`flex items-center space-x-3 ${!sidebarExpanded ? "lg:flex-col lg:space-x-0 lg:gap-2" : ""}`}>
             <button
-              onClick={() => setShowLogoutConfirm(true)}
+              type="button"
+              onClick={() => navigateTab("profile")}
+              className={`flex items-center space-x-3 flex-1 min-w-0 text-left rounded-lg hover:bg-slate-100/80 p-1 -m-1 transition cursor-pointer ${
+                !sidebarExpanded ? "lg:space-x-0 lg:flex-none lg:justify-center lg:m-0" : ""
+              }`}
+              title="Open My Profile"
+            >
+              <div className="w-9 h-9 rounded-full bg-slate-800 text-gold-light font-bold flex items-center justify-center text-xs shrink-0 shadow-xs border border-slate-200">
+                {adminUser?.name ? adminUser.name.split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase() : "AD"}
+              </div>
+              <div className={`flex-1 whitespace-nowrap overflow-hidden min-w-0 ${!sidebarExpanded ? "lg:hidden" : ""}`}>
+                <p className="text-xs font-bold text-slate-900 truncate">{adminUser?.name || "Admin"}</p>
+                <p className="text-[10px] text-slate-500 truncate">{adminUser?.email || ""}</p>
+              </div>
+            </button>
+            <button
+              onClick={() => {
+                setMobileSidebarOpen(false);
+                setShowLogoutConfirm(true);
+              }}
               className="p-1.5 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0 transition"
               title="Sign Out"
             >
-              <svg className="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-              </svg>
+              <AdminIcon name="signOut" className="w-4 h-4 shrink-0" />
             </button>
           </div>
         </div>
       </aside>
 
       {/* ========================================================================= */}
-      {/* RIGHT MAIN EXECUTIVE WORKSPACE (Offset by permanent Sidebar width: 256px)   */}
+      {/* RIGHT MAIN EXECUTIVE WORKSPACE (Offset dynamically by Pinned Sidebar)     */}
       {/* ========================================================================= */}
-      <div className="flex-1 ml-64 min-h-screen flex flex-col transition-all">
+      <div className={`flex-1 min-h-screen w-full max-w-full min-w-0 overflow-x-clip flex flex-col ${
+        sidebarReady ? "transition-[margin] duration-200 ease-out" : ""
+      } ${
+        sidebarPinned ? "lg:ml-64" : "lg:ml-[76px]"
+      }`}>
         {/* Top Header matching Radiant Brand Aesthetic */}
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-rule shadow-2xs">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex justify-between items-center h-16">
-              {/* Left: Active Section Breadcrumb & Status */}
-              <div className="flex items-center space-x-3">
-                <div className="flex items-center space-x-2 text-xs">
-                  <span className="text-gray-400 font-medium">Radiant Portal</span>
-                  <span className="text-gray-300">/</span>
-                  <span className="font-bold text-navy text-sm sm:text-base">
-                    {activeTab === "dashboard" && "Executive Dashboard"}
-                    {activeTab === "amount" && "Donations"}
-                    {activeTab === "programs" && "4 Programmes & Fund Allocation"}
-                    {SHOW_INQUIRIES && activeTab === "inquiries" && "Inquiries (Contact & CSR)"}
+          <div className="w-full px-3.5 sm:px-6">
+            <div className="flex justify-between items-center h-16 gap-2 min-w-0">
+              {/* Left: Mobile Drawer Toggle + Active Section Breadcrumb */}
+              <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileSidebarOpen(true)}
+                  className="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-xl border border-rule bg-pearl/70 hover:bg-pearl text-navy shrink-0 cursor-pointer transition"
+                  aria-label="Open navigation menu"
+                >
+                  <AdminIcon name="menu" className="w-5 h-5" />
+                </button>
+                <div className="flex items-center space-x-2 text-xs min-w-0">
+                  <span className="hidden sm:inline text-gray-400 font-medium shrink-0">Radiant Portal</span>
+                  <span className="hidden sm:inline text-gray-300 shrink-0">/</span>
+                  <span className="font-bold text-navy text-sm sm:text-base truncate">
+                    {TAB_TITLES[activeTab]}
                   </span>
                 </div>
               </div>
 
-              {/* Right: Quick actions & user session */}
-              <div className="flex items-center space-x-3 sm:space-x-4">
-                <div className="hidden sm:block text-right">
-                  <p className="text-xs font-bold text-navy leading-tight">{adminUser?.name || "Chief Executive"}</p>
-                  <p className="text-[10px] text-gold-dark font-medium leading-tight">Super Administrator</p>
-                </div>
-
+              {/* Right: Admin DP Profile Button & Dropdown */}
+              <div ref={profileMenuRef} className="relative shrink-0">
                 <button
-                  onClick={() => setShowLogoutConfirm(true)}
-                  className="text-xs bg-pearl hover:bg-rose-50 text-navy hover:text-rose-700 border border-rule hover:border-rose-300 px-3 py-1.5 rounded-lg transition font-medium cursor-pointer shadow-2xs"
+                  type="button"
+                  onClick={() => setShowProfileMenu((open) => !open)}
+                  aria-expanded={showProfileMenu}
+                  aria-haspopup="menu"
+                  className="flex items-center gap-2.5 rounded-xl px-1.5 py-1 transition cursor-pointer hover:opacity-90"
                 >
-                  Sign Out
+                  <div className="hidden sm:block text-right">
+                    <p className="text-xs font-bold text-navy leading-tight">
+                      {adminUser?.name || "Admin"}
+                    </p>
+                    <p className="text-[10px] text-gold-dark font-medium leading-tight">
+                      {adminUser?.designation || (adminUser?.role === "manager" ? "Manager" : "Admin")}
+                    </p>
+                  </div>
+                  <div className="relative w-9 h-9 rounded-full bg-[#0B1B3A] text-gold-light font-bold flex items-center justify-center text-xs shrink-0 border border-gold/40 shadow-xs">
+                    {adminUser?.name
+                      ? adminUser.name
+                          .split(" ")
+                          .map((n) => n[0])
+                          .join("")
+                          .slice(0, 2)
+                          .toUpperCase()
+                      : "AD"}
+                    <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-white"></span>
+                  </div>
+                  <svg
+                    className={`w-3.5 h-3.5 text-slate-500 transition-transform ${showProfileMenu ? "rotate-180" : ""}`}
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 9l-7 7-7-7" />
+                  </svg>
                 </button>
+
+                {showProfileMenu && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-2 w-60 max-w-[calc(100vw-1.5rem)] rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40 animate-fade-in"
+                  >
+                    <div className="px-4 py-2.5 border-b border-slate-100">
+                      <p className="text-xs font-bold text-navy truncate">
+                        {adminUser?.name || "Admin"}
+                      </p>
+                      <p className="text-[11px] text-slate-500 truncate">
+                        {adminUser?.email || ""}
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        navigateTab("profile");
+                      }}
+                      className="w-full px-4 py-2.5 text-left text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-navy flex items-center gap-2.5 transition cursor-pointer"
+                    >
+                      <AdminIcon name="user" className="w-4 h-4 text-gold-dark shrink-0" />
+                      <span>My Profile</span>
+                    </button>
+
+                    <div className="my-1 border-t border-slate-100" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        setShowLogoutConfirm(true);
+                      }}
+                      className="w-full px-4 py-2.5 text-left text-xs font-semibold text-rose-600 hover:bg-rose-50 flex items-center gap-2.5 transition cursor-pointer"
+                    >
+                      <AdminIcon name="signOut" className="w-4 h-4 shrink-0" />
+                      <span>Logout</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </div>
         </header>
 
         {/* Main Executive Body */}
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+        <main className="flex-1 w-full max-w-full overflow-x-clip px-3.5 sm:px-6 py-4 sm:py-6 space-y-5 sm:space-y-6">
+
+        {loadError && (
+          <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 flex flex-wrap items-center justify-between gap-3">
+            <span className="font-medium">{loadError}</span>
+            <button
+              type="button"
+              onClick={loadData}
+              className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-semibold cursor-pointer transition"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {activeTab === "profile" && (
+          <AdminProfileView
+            adminUser={adminUser}
+            onProfileUpdated={(updatedUser) => setAdminUser(updatedUser)}
+            onSiteSettingsUpdated={(updated) => setSiteSettings(updated)}
+            onBack={() => navigateTab("dashboard")}
+          />
+        )}
+
+        {activeTab === "trustees" && (
+          <AdminTrusteesView
+            siteSettings={siteSettings}
+            loading={loading}
+            onTrusteesUpdated={(updated) => setSiteSettings(updated)}
+          />
+        )}
 
         {/* ========================================================================= */}
         {/* DYNAMIC SECTION 0: EXECUTIVE DASHBOARD OVERVIEW                           */}
         {/* ========================================================================= */}
         {activeTab === "dashboard" && (
-          <div className="space-y-8">
+          <div className="space-y-6">
+            <DashboardMobileSummary
+              greeting={greeting}
+              name={adminUser?.name || "Admin"}
+              loading={loading}
+              received={totalVerifiedSum}
+              transactions={donations.length}
+              paid={verifiedCount}
+              pending={pendingCount}
+              programs={programsList}
+              onOpenDonations={() => navigateTab("amount")}
+              onOpenPrograms={() => navigateTab("programs")}
+            />
+
+            {/* Greeting Welcome Card (tablets and up) */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-6 hidden md:flex flex-col sm:flex-row sm:items-center justify-between gap-4 min-w-0">
+              <div className="space-y-1 min-w-0">
+                <p className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-gold-dark">
+                  <span>{greeting.icon}</span>
+                  <span>{greeting.label}</span>
+                </p>
+                <h1 className="text-xl sm:text-2xl font-bold text-navy tracking-tight break-words">
+                  Welcome Back, {adminUser?.name || "Admin"}! <span aria-hidden="true">👋</span>
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-500 break-words">
+                  Here&apos;s your live overview of Radiant India Foundation&apos;s donations, programmes, and impact.
+                </p>
+              </div>
+              {greeting.dateStr && (
+                <div className="self-start sm:self-center shrink-0 rounded-xl bg-pearl border border-rule px-3.5 py-2 text-xs font-semibold text-navy">
+                  {greeting.dateStr}
+                </div>
+              )}
+            </div>
+
             {/* 1. High-Level Foundation Metric Overview Cards */}
-            <div className={`grid grid-cols-1 gap-4 sm:grid-cols-2 ${SHOW_INQUIRIES ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
+            <div className={`hidden md:grid grid-cols-2 gap-4 ${SHOW_INQUIRIES ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
               {/* Card 1: Total Donations */}
               <div
                 onClick={() => navigateTab("amount")}
@@ -985,36 +1595,32 @@ export default function AdminDashboard({
                 title="View All Donations"
               >
                 <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      Total Donations
-                    </span>
-                    <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                      </svg>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                        <AdminIcon name="donations" className="w-5 h-5" />
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">
+                        Total Donations
+                      </span>
                     </div>
+                    <CardTooltip text={`Verified funds received (Exact: ₹${totalVerifiedSum.toLocaleString("en-IN")}.00). Click card to view all donations.`} />
                   </div>
                   <div className="mt-3">
-                    {loading ? (
-                      <Skeleton className="h-8 w-36 mt-1 rounded-lg" />
-                    ) : (
-                      <p className="text-2xl font-bold text-slate-900 tracking-tight">
-                        ₹{totalVerifiedSum.toLocaleString("en-IN")}.00
-                      </p>
-                    )}
+                    <p
+                      className="text-2xl font-bold text-slate-900 tracking-tight"
+                      title={loading ? undefined : `₹${totalVerifiedSum.toLocaleString("en-IN")}.00`}
+                    >
+                      <Loading on={loading} width="w-28">{formatCompactINR(totalVerifiedSum)}</Loading>
+                    </p>
                   </div>
                 </div>
 
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 min-w-0">
-                  {loading ? (
-                    <Skeleton className="h-5 w-28 rounded-full" />
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 min-w-0 truncate">
-                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-                      <span className="truncate">₹{(totalVerifiedSum / 100000).toFixed(2)}L Received</span>
-                    </span>
-                  )}
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80 min-w-0 truncate">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                    <span className="truncate"><Loading on={loading} width="w-8">{formatCompactINR(totalVerifiedSum)}</Loading> Received</span>
+                  </span>
                   <span className="text-xs font-semibold text-slate-500 shrink-0">
                     View &rarr;
                   </span>
@@ -1028,36 +1634,31 @@ export default function AdminDashboard({
                 title="View Donor Records"
               >
                 <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      Total Donors
-                    </span>
-                    <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" />
-                      </svg>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                        <AdminIcon name="donors" className="w-5 h-5" />
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">
+                        Total Donors
+                      </span>
                     </div>
+                    <CardTooltip text={`Total donation records (${verifiedCount} paid, ${pendingCount} pending, ${failedCount} failed).`} />
                   </div>
                   <div className="mt-3">
-                    {loading ? (
-                      <Skeleton className="h-8 w-28 mt-1 rounded-lg" />
-                    ) : (
-                      <p className="text-2xl font-bold text-slate-900 tracking-tight">
-                        {donations.length} Donors
-                      </p>
-                    )}
+                    <p className="text-2xl font-bold text-slate-900 tracking-tight">
+                      <Loading on={loading}>{donations.length}</Loading> Donors
+                    </p>
                   </div>
                 </div>
 
                 <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 min-w-0">
-                  {loading ? (
-                    <Skeleton className="h-5 w-32 rounded-full" />
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 min-w-0 truncate">
-                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0"></span>
-                      <span className="truncate">{verifiedCount} Paid · {pendingCount} Pending</span>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-sky-50 text-sky-700 border border-sky-200/80 min-w-0 truncate">
+                    <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0"></span>
+                    <span className="truncate">
+                      <Loading on={loading} width="w-4">{verifiedCount}</Loading> Paid · <Loading on={loading} width="w-4">{pendingCount}</Loading> Pending
                     </span>
-                  )}
+                  </span>
                   <span className="text-xs font-semibold text-slate-500 shrink-0">
                     View &rarr;
                   </span>
@@ -1067,20 +1668,21 @@ export default function AdminDashboard({
               {/* Card 3: Inquiries */}
               {SHOW_INQUIRIES && (
                 <div
-                  onClick={() => setActiveTab("inquiries")}
+                  onClick={() => navigateTab("inquiries")}
                   className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between cursor-pointer"
                   title="Review Inquiries"
                 >
                   <div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                        Inquiries
-                      </span>
-                      <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-                        </svg>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                          <AdminIcon name="inquiries" className="w-5 h-5" />
+                        </div>
+                        <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">
+                          Inquiries
+                        </span>
                       </div>
+                      <CardTooltip text="Public messages, volunteer signups, and CSR partnership inquiries." />
                     </div>
                     <div className="mt-3">
                       <p className="text-2xl font-bold text-slate-900 tracking-tight">
@@ -1101,56 +1703,65 @@ export default function AdminDashboard({
                 </div>
               )}
 
-              {/* Card 4: Programs */}
-              <div
-                onClick={() => navigateTab("programs")}
-                className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between cursor-pointer group hover:border-indigo-300 transition-all"
-                title="View All 4 Foundation Programs & Donation Allocations"
-              >
-                <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      Programs
-                    </span>
-                    <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                      </svg>
+              {/* Card 4: Programmes */}
+              {(() => {
+                const activeProgs = programsList.filter((p) => p.status === "active");
+                const count = activeProgs.length;
+                const subtitleList =
+                  activeProgs.slice(0, 3).map((p) => p.title).join(", ") || "Education, Health, Livelihoods";
+                return (
+                  <div
+                    onClick={() => navigateTab("programs")}
+                    className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between cursor-pointer group hover:border-indigo-300 transition-all"
+                    title="View All Foundation Programmes & Donation Allocations"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+                            <AdminIcon name="programs" className="w-5 h-5" />
+                          </div>
+                          <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">
+                            Programmes
+                          </span>
+                        </div>
+                        <CardTooltip text="Active foundation programmes stored in MySQL and open for donations." />
+                      </div>
+                      <div className="mt-3">
+                        <p className="text-2xl font-bold text-slate-900 tracking-tight">
+                          <Loading on={loading} width="w-24">{count} {count === 1 ? "Programme" : "Programmes"}</Loading>
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/80 min-w-0 truncate">
+                        <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0"></span>
+                        <span className="truncate">{subtitleList}</span>
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500 shrink-0">
+                        View &rarr;
+                      </span>
                     </div>
                   </div>
-                  <div className="mt-3">
-                    <p className="text-2xl font-bold text-slate-900 tracking-tight">
-                      4 Programs
-                    </p>
-                  </div>
-                </div>
-
-                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-2 min-w-0">
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200/80 min-w-0 truncate">
-                    <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0"></span>
-                    <span className="truncate">Education, Health, Relief</span>
-                  </span>
-                  <span className="text-xs font-semibold text-slate-500 shrink-0">
-                    View &rarr;
-                  </span>
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Card 5: Reach (Read-only informational card) */}
               <div
                 className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between cursor-default"
               >
                 <div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">
-                      Reach
-                    </span>
-                    <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-                      </svg>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
+                        <AdminIcon name="reach" className="w-5 h-5" />
+                      </div>
+                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider truncate">
+                        Reach
+                      </span>
                     </div>
+                    <CardTooltip text="Ground coverage across 120 villages in Darbhanga district, Bihar." />
                   </div>
                   <div className="mt-3">
                     <p className="text-2xl font-bold text-slate-900 tracking-tight">
@@ -1176,30 +1787,26 @@ export default function AdminDashboard({
               {/* Hub 1: Donations Jump */}
               <div
                 onClick={() => navigateTab("amount")}
-                className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+                className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between min-w-0"
               >
-                <div>
-                  <div className="flex items-center space-x-3 mb-3">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-base shadow-xs">
+                <div className="min-w-0">
+                  <div className="flex items-center space-x-3 mb-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-base shadow-xs shrink-0">
                       ₹
                     </div>
-                    <div>
+                    <div className="min-w-0">
                       <h4 className="font-bold text-slate-900 text-sm group-hover:text-navy transition-colors">
                         Donations & Payments
                       </h4>
-                      <p className="text-[11px] text-slate-500">Razorpay status, NEFT pledges & audit</p>
+                      <p className="text-[11px] text-slate-500">Cashfree status, NEFT pledges & audit</p>
                     </div>
                   </div>
                   <p className="text-xs text-slate-600 line-clamp-2">
                     Review and verify all donor contributions, perform gateway audits, and download 80G tax exemptions.
                   </p>
                 </div>
-                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-emerald-700">
-                  {loading ? (
-                    <Skeleton className="h-4 w-28 rounded-md" />
-                  ) : (
-                    <span>₹{totalVerifiedSum.toLocaleString("en-IN")}.00 settled</span>
-                  )}
+                <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-emerald-700">
+                  <span><Loading on={loading}>{formatCompactINR(totalVerifiedSum)}</Loading> settled</span>
                   <span className="group-hover:translate-x-1 transition-transform">View Donations &rarr;</span>
                 </div>
               </div>
@@ -1207,17 +1814,15 @@ export default function AdminDashboard({
               {/* Hub 2: Citizen Inquiries Jump */}
               {SHOW_INQUIRIES && (
                 <div
-                  onClick={() => setActiveTab("inquiries")}
-                  className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
+                  onClick={() => navigateTab("inquiries")}
+                  className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between min-w-0"
                 >
-                  <div>
-                    <div className="flex items-center space-x-3 mb-3">
-                      <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shadow-xs">
-                        <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z" />
-                        </svg>
+                  <div className="min-w-0">
+                    <div className="flex items-center space-x-3 mb-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shadow-xs shrink-0">
+                        <AdminIcon name="inquiries" className="w-5 h-5" />
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <h4 className="font-bold text-slate-900 text-sm group-hover:text-navy transition-colors">
                           Inquiries & CSR Proposals
                         </h4>
@@ -1228,61 +1833,67 @@ export default function AdminDashboard({
                       Address incoming inquiries, corporate CSR partnership requests, and citizen feedback directly.
                     </p>
                   </div>
-                  <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-amber-700">
+                  <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-amber-700">
                     <span>{enquiries.filter((e) => e.status === "new").length} New Awaiting Action</span>
                     <span className="group-hover:translate-x-1 transition-transform">Review Messages &rarr;</span>
                   </div>
                 </div>
               )}
 
-              {/* Hub 2: 4 Programmes Jump */}
-              <div
-                onClick={() => navigateTab("programs")}
-                className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center space-x-3 mb-3">
-                    <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shadow-xs">
-                      <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                      </svg>
+              {/* Hub 2: Programmes Jump */}
+              {(() => {
+                const activeProgs = programsList.filter((p) => p.status === "active");
+                const count = activeProgs.length;
+                const namesLine =
+                  activeProgs.slice(0, 4).map((p) => p.title).join(", ") || "Education, Health, Livelihoods & Environment";
+                return (
+                  <div
+                    onClick={() => navigateTab("programs")}
+                    className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-5 shadow-xs hover:shadow-md transition-all cursor-pointer group flex flex-col justify-between min-w-0"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center space-x-3 mb-3 min-w-0">
+                        <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shadow-xs shrink-0">
+                          <AdminIcon name="programs" className="w-5 h-5" />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="font-bold text-slate-900 text-sm group-hover:text-navy transition-colors">
+                            Foundation Programmes
+                          </h4>
+                          <p className="text-[11px] text-slate-500 truncate">{namesLine}</p>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-600 line-clamp-2">
+                        Review ground initiatives, active learning centres, healthcare camps, and live donor fund allocation across 8 blocks.
+                      </p>
                     </div>
-                    <div>
-                      <h4 className="font-bold text-slate-900 text-sm group-hover:text-navy transition-colors">
-                        4 Foundation Programmes
-                      </h4>
-                      <p className="text-[11px] text-slate-500">Education, Health, Livelihoods & Environment</p>
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-indigo-700">
+                      <span>{count} Active {count === 1 ? "Initiative" : "Initiatives"} &bull; 84k+ Citizens</span>
+                      <span className="group-hover:translate-x-1 transition-transform">View Programmes &rarr;</span>
                     </div>
                   </div>
-                  <p className="text-xs text-slate-600 line-clamp-2">
-                    Review ground initiatives, active learning centres, healthcare camps, and live donor fund allocation across 8 blocks.
-                  </p>
-                </div>
-                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-indigo-700">
-                  <span>4 Active Initiatives &bull; 84k+ Citizens</span>
-                  <span className="group-hover:translate-x-1 transition-transform">View Programmes &rarr;</span>
-                </div>
-              </div>
+                );
+              })()}
             </div>
 
             {/* 3. 2-Column Executive Intelligence Grid */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Left Widget: Recent Donations Activity */}
-              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 flex flex-col justify-between">
+              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 sm:p-5 flex flex-col justify-between min-w-0">
                 <div>
-                  <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
-                    <div className="flex items-center space-x-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-100">
+                    <div className="flex items-center space-x-2.5 min-w-0">
+                      <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-sm shrink-0">
                         ₹
                       </div>
-                      <div>
+                      <div className="min-w-0">
                         <h3 className="font-bold text-slate-900 text-sm">Recent Donations</h3>
-                        <p className="text-[11px] text-slate-500">Live payment activity across gateway</p>
+                        <p className="text-[11px] text-slate-500 truncate">Live payment activity across gateway</p>
                       </div>
                     </div>
                     <button
                       onClick={() => navigateTab("amount")}
-                      className="text-xs font-semibold text-gold-dark hover:text-navy hover:underline flex items-center space-x-1 cursor-pointer"
+                      className="text-xs font-semibold text-gold-dark hover:text-navy hover:underline flex items-center space-x-1 cursor-pointer shrink-0"
                     >
                       <span>View All Donations</span>
                       <span>&rarr;</span>
@@ -1343,152 +1954,122 @@ export default function AdminDashboard({
                   </div>
                 </div>
 
-                <div className="pt-3.5 border-t border-slate-100 mt-2 flex items-center justify-between text-xs text-slate-500">
-                  {loading ? (
-                    <Skeleton className="h-4 w-32 rounded-md" />
-                  ) : (
-                    <span className="font-medium">Total Paid: ₹{totalVerifiedSum.toLocaleString("en-IN")}.00</span>
-                  )}
+                <div className="pt-3.5 border-t border-slate-100 mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                  <span className="font-medium">Total Paid: <Loading on={loading}>{formatCompactINR(totalVerifiedSum)}</Loading></span>
                   <button
                     onClick={() => navigateTab("amount")}
                     className="font-semibold text-navy hover:underline cursor-pointer"
                   >
-                    View All {loading ? "..." : donations.length} Donations &rarr;
+                    View All <Loading on={loading} width="w-5">{donations.length}</Loading> Donations &rarr;
                   </button>
                 </div>
               </div>
 
-              {/* Right Widget: Program Donations Allocation */}
-              <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-5 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between pb-3.5 border-b border-slate-100">
-                    <div className="flex items-center space-x-2.5">
-                      <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold text-sm">
-                        <svg className="w-4 h-4 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10" />
-                        </svg>
+              {/* Right Widget: Programme Donations Allocation */}
+              {(() => {
+                const allocationItems = (
+                  programsList.length > 0
+                    ? programsList.map((p, idx) => resolveProgramMeta(p.slug, programsList, idx))
+                    : Object.values(KNOWN_PROGRAM_STYLES)
+                );
+                return (
+                  <div className="bg-white rounded-2xl border border-slate-200/90 shadow-sm p-4 sm:p-5 flex flex-col justify-between min-w-0">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 pb-3.5 border-b border-slate-100">
+                        <div className="flex items-center space-x-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold text-sm shrink-0">
+                            <AdminIcon name="programs" className="w-4 h-4 text-indigo-600" />
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="font-bold text-slate-900 text-sm">Programme Donations Allocation</h3>
+                            <p className="text-[11px] text-slate-500 truncate">
+                              Live funds distributed across {allocationItems.length} ground missions
+                            </p>
+                          </div>
+                        </div>
+                        <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                          {allocationItems.length} {allocationItems.length === 1 ? "Programme" : "Programmes"}
+                        </span>
                       </div>
-                      <div>
-                        <h3 className="font-bold text-slate-900 text-sm">Program Donations Allocation</h3>
-                        <p className="text-[11px] text-slate-500">Live funds distributed across 4 ground missions</p>
+
+                      <div className="space-y-3.5 mt-3.5">
+                        {loading ? (
+                          [1, 2, 3, 4].map((i) => (
+                            <div key={i} className="space-y-2">
+                              <div className="flex items-center justify-between">
+                                <Skeleton className="h-3.5 w-32 rounded-full" />
+                                <div className="flex items-center space-x-2">
+                                  <Skeleton className="h-3 w-14 rounded-full" />
+                                  <Skeleton className="h-3 w-20 rounded-full" />
+                                </div>
+                              </div>
+                              <Skeleton className="h-2 w-full rounded-full" />
+                            </div>
+                          ))
+                        ) : (
+                          allocationItems.map((p) => {
+                            const pDons = donations.filter((d) => matchesProgramFilter(d, p.slug));
+                            const pSum = pDons
+                              .filter((d) => d.payment_status === "verified")
+                              .reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
+                            const percent = totalVerifiedSum > 0 ? Math.round((pSum / totalVerifiedSum) * 100) : 0;
+
+                            return (
+                              <div key={p.slug} className="space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs">
+                                  <span className="font-semibold text-slate-800 min-w-0">{p.title}</span>
+                                  <div className="flex items-center space-x-2 shrink-0">
+                                    <span className="text-slate-400 font-mono text-[11px]">{pDons.length} Donors</span>
+                                    <span
+                                      className="font-bold text-slate-900 font-mono"
+                                      title={`₹${pSum.toLocaleString("en-IN")}.00`}
+                                    >
+                                      {formatCompactINR(pSum)}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
+                                  <div
+                                    className={`h-2 rounded-full ${p.barColor} transition-all duration-500`}
+                                    style={{ width: `${Math.max(percent, 4)}%` }}
+                                  ></div>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
                       </div>
                     </div>
-                    <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                      4 Programs
-                    </span>
+
+                    <div className="pt-3.5 border-t border-slate-100 mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <span className="font-medium">Total Settled: <Loading on={loading}>{formatCompactINR(totalVerifiedSum)}</Loading></span>
+                      <span className="font-semibold text-emerald-700">100% Allocated</span>
+                    </div>
                   </div>
-
-                  <div className="space-y-3.5 mt-3.5">
-                    {loading ? (
-                      [1, 2, 3, 4].map((i) => (
-                        <div key={i} className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <Skeleton className="h-3.5 w-32 rounded-full" />
-                            <div className="flex items-center space-x-2">
-                              <Skeleton className="h-3 w-14 rounded-full" />
-                              <Skeleton className="h-3 w-20 rounded-full" />
-                            </div>
-                          </div>
-                          <Skeleton className="h-2 w-full rounded-full" />
-                        </div>
-                      ))
-                    ) : (
-                      [
-                        {
-                          slug: "education",
-                          name: "Education Mission",
-                          color: "bg-blue-500",
-                          textColor: "text-blue-700",
-                          bgColor: "bg-blue-50",
-                          border: "border-blue-200",
-                        },
-                        {
-                          slug: "health",
-                          name: "Healthcare & Camps",
-                          color: "bg-emerald-500",
-                          textColor: "text-emerald-700",
-                          bgColor: "bg-emerald-50",
-                          border: "border-emerald-200",
-                        },
-                        {
-                          slug: "livelihoods",
-                          name: "Women's Livelihoods",
-                          color: "bg-amber-500",
-                          textColor: "text-amber-700",
-                          bgColor: "bg-amber-50",
-                          border: "border-amber-200",
-                        },
-                        {
-                          slug: "environment",
-                          name: "Environment & Relief",
-                          color: "bg-purple-500",
-                          textColor: "text-purple-700",
-                          bgColor: "bg-purple-50",
-                          border: "border-purple-200",
-                        },
-                      ].map((p) => {
-                        const pDons = donations.filter((d) =>
-                          d.designation === p.slug ||
-                          (p.slug === "environment" && (d.designation === "environment" || d.designation === "general"))
-                        );
-                        const pSum = pDons
-                          .filter((d) => d.payment_status === "verified")
-                          .reduce((acc, curr) => acc + Number(curr.amount || 0), 0);
-                        const percent = totalVerifiedSum > 0 ? Math.round((pSum / totalVerifiedSum) * 100) : 0;
-
-                        return (
-                          <div key={p.slug} className="space-y-1">
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="font-semibold text-slate-800">{p.name}</span>
-                              <div className="flex items-center space-x-2">
-                                <span className="text-slate-400 font-mono text-[11px]">{pDons.length} Donors</span>
-                                <span className="font-bold text-slate-900 font-mono">
-                                  ₹{pSum.toLocaleString("en-IN")}.00
-                                </span>
-                              </div>
-                            </div>
-                            <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
-                              <div
-                                className={`h-2 rounded-full ${p.color} transition-all duration-500`}
-                                style={{ width: `${Math.max(percent, 4)}%` }}
-                              ></div>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-
-                <div className="pt-3.5 border-t border-slate-100 mt-2 flex items-center justify-between text-xs text-slate-500">
-                  {loading ? (
-                    <Skeleton className="h-4 w-36 rounded-md" />
-                  ) : (
-                    <span className="font-medium">Total Settled: ₹{totalVerifiedSum.toLocaleString("en-IN")}.00</span>
-                  )}
-                  <span className="font-semibold text-emerald-700">100% Allocated</span>
-                </div>
-              </div>
+                );
+              })()}
             </div>
 
             {/* 4. Statutory Compliance & Accreditation Banner */}
-            <div className="bg-slate-50 rounded-xl border border-slate-200/80 p-3.5 px-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
-              <div className="flex items-center space-x-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                <span className="font-bold text-slate-900">Radiant India Foundation Statutory Compliance:</span>
+            <div className="bg-slate-50 rounded-xl border border-slate-200/80 p-3.5 px-4 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 min-w-0">
+              <div className="flex items-center space-x-2 min-w-0">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+                <span className="font-bold text-slate-900">
+                  {siteSettings?.org_name || DEFAULT_SITE_SETTINGS.org_name} Statutory Compliance:
+                </span>
               </div>
-              <div className="flex items-center gap-4 flex-wrap text-[11px]">
+              <div className="flex items-center gap-2 sm:gap-4 flex-wrap text-[11px] min-w-0">
                 <span className="font-mono bg-white px-2 py-0.5 rounded border border-slate-200">
-                  Sec 12A: AAATR0000KE20214
+                  Sec 12A: {siteSettings?.section_12a || DEFAULT_SITE_SETTINGS.section_12a}
                 </span>
                 <span className="font-mono bg-white px-2 py-0.5 rounded border border-slate-200">
-                  Sec 80G: AAATR0000KF20214 (50% Exemption)
+                  Sec 80G: {siteSettings?.section_80g || DEFAULT_SITE_SETTINGS.section_80g} (50% Exemption)
                 </span>
                 <span className="font-mono bg-white px-2 py-0.5 rounded border border-slate-200">
-                  NITI Darpan: BR/2014/0000000
+                  NITI Darpan: {siteSettings?.darpan || DEFAULT_SITE_SETTINGS.darpan}
                 </span>
                 <span className="text-slate-500">
-                  Bank: SBI Darbhanga Main Branch
+                  Bank: {siteSettings?.bank_branch || DEFAULT_SITE_SETTINGS.bank_branch}
                 </span>
               </div>
             </div>
@@ -1527,9 +2108,7 @@ export default function AdminDashboard({
               {/* Search Bar */}
               <div className="relative flex-1 w-full lg:max-w-3xl lg:ml-4">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#b98a2e]">
-                  <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                  </svg>
+                  <AdminIcon name="search" className="w-4 h-4" />
                 </div>
                 <input
                   type="text"
@@ -1544,9 +2123,7 @@ export default function AdminDashboard({
                     className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 transition cursor-pointer"
                     title="Clear search"
                   >
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                    </svg>
+                    <AdminIcon name="close" className="w-4 h-4" />
                   </button>
                 )}
               </div>
@@ -1591,7 +2168,7 @@ export default function AdminDashboard({
                           <td className="px-4 py-3.5">
                             <p className="font-semibold text-navy">{enq.name}</p>
                             <p className="text-gray-500">{enq.email}</p>
-                            <p className="text-[11px] text-gray-400">{enq.phone || "—"}</p>
+                            <p className="text-[11px] text-gray-400">{displayMobile(enq.phone) || "—"}</p>
                           </td>
                           <td className="px-4 py-3.5 max-w-xs truncate text-body">
                             {enq.message}
@@ -1634,223 +2211,93 @@ export default function AdminDashboard({
         {/* ========================================================================= */}
         {activeTab === "amount" && (
           <div className="space-y-6">
-            {/* Top KPI Metric Summary Row for Donations (4 Cards: Paid, Pending, Failed, 80G) */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {/* 1. Paid Funds */}
-              <div
-                onClick={() => setDonationStatusFilter("verified")}
-                className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between cursor-pointer"
-                title="Filter by Paid"
-              >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                      Settled
-                    </span>
-                    <p className="text-sm font-bold text-slate-800 tracking-wide uppercase mt-0.5">
-                      Paid Funds
-                    </p>
-                  </div>
-                  <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                  </div>
-                </div>
-                <div className="mt-3.5">
-                  {loading ? (
-                    <Skeleton className="h-8 w-32 rounded-lg" />
-                  ) : (
-                    <p className="text-2xl font-bold text-slate-900 tracking-tight">
-                      ₹{totalVerifiedSum.toLocaleString("en-IN")}.00
-                    </p>
-                  )}
-                  <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between">
-                    {loading ? (
-                      <Skeleton className="h-4 w-20 rounded-full" />
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200/80">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                        ✓ {verifiedCount} Paid
-                      </span>
-                    )}
-                    <span className="text-xs font-medium text-slate-500">Filter &rarr;</span>
-                  </div>
-                </div>
-              </div>
+            <DonationSummary
+              donations={programScopedDonations}
+              loading={loading}
+              active={donationStatusFilter}
+              onSelect={openDonations}
+              scopeLabel={selectedProgramOption ? selectedProgramOption.title : "All time"}
+            />
 
-              {/* 2. Pending */}
-              <div
-                onClick={() => setDonationStatusFilter("pending")}
-                className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between cursor-pointer"
-                title="Filter by Pending"
-              >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                      Processing
-                    </span>
-                    <p className="text-sm font-bold text-slate-800 tracking-wide uppercase mt-0.5">
-                      Pending
-                    </p>
-                  </div>
-                  <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                    </svg>
-                  </div>
-                </div>
-                <div className="mt-3.5">
-                  {loading ? (
-                    <Skeleton className="h-8 w-28 rounded-lg" />
-                  ) : (
-                    <p className="text-2xl font-bold text-slate-900 tracking-tight">
-                      ₹{totalPendingSum.toLocaleString("en-IN")}.00
-                    </p>
-                  )}
-                  <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between">
-                    {loading ? (
-                      <Skeleton className="h-4 w-24 rounded-full" />
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-50 text-amber-700 border border-amber-200/80">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                        ⏳ {pendingCount} Pending
-                      </span>
-                    )}
-                    <span className="text-xs font-medium text-slate-500">Filter &rarr;</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* 3. Failed */}
-              <div
-                onClick={() => setDonationStatusFilter("failed")}
-                className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between cursor-pointer"
-                title="Filter by Failed"
-              >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                      Review
-                    </span>
-                    <p className="text-sm font-bold text-slate-800 tracking-wide uppercase mt-0.5">
-                      Failed
-                    </p>
-                  </div>
-                  <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                    </svg>
-                  </div>
-                </div>
-                <div className="mt-3.5">
-                  {loading ? (
-                    <Skeleton className="h-8 w-24 rounded-lg" />
-                  ) : (
-                    <p className="text-2xl font-bold text-slate-900 tracking-tight">
-                      ₹{totalFailedSum.toLocaleString("en-IN")}.00
-                    </p>
-                  )}
-                  <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between">
-                    {loading ? (
-                      <Skeleton className="h-4 w-20 rounded-full" />
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-50 text-rose-700 border border-rose-200/80">
-                        <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                        ✕ {failedCount} Failed
-                      </span>
-                    )}
-                    <span className="text-xs font-medium text-slate-500">Filter &rarr;</span>
-                  </div>
-                </div>
-              </div>
-
-              {/* 4. Section 80G Compliant */}
-              <div
-                onClick={() => setDonationStatusFilter("all")}
-                className="bg-white rounded-2xl border border-slate-200/90 shadow-xs p-4 sm:p-5 flex flex-col justify-between cursor-pointer"
-                title="View 80G records"
-              >
-                <div className="flex items-start justify-between">
-                  <div>
-                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider block">
-                      Tax Relief
-                    </span>
-                    <p className="text-sm font-bold text-slate-800 tracking-wide uppercase mt-0.5">
-                      Sec 80G Receipts
-                    </p>
-                  </div>
-                  <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                    </svg>
-                  </div>
-                </div>
-                <div className="mt-3.5">
-                  {loading ? (
-                    <Skeleton className="h-8 w-24 rounded-lg" />
-                  ) : (
-                    <p className="text-2xl font-bold text-slate-900 tracking-tight">
-                      {tax80gCount} Donors
-                    </p>
-                  )}
-                  <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between">
-                    {loading ? (
-                      <Skeleton className="h-4 w-28 rounded-full" />
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-purple-50 text-purple-700 border border-purple-200/80">
-                        <span className="w-1.5 h-1.5 rounded-full bg-purple-500"></span>
-                        PAN Validated
-                      </span>
-                    )}
-                    <span className="text-xs font-medium text-slate-500">All &rarr;</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Top Toolbar: Filters, Search & Refresh/Sync Button */}
-            <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-white p-4 rounded-lg border border-rule shadow-sm">
-              {/* Status Filter Buttons */}
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {[
-                  { key: "all", label: "All Donations", count: donations.length },
-                  { key: "verified", label: "Paid", count: verifiedCount },
-                  { key: "pending", label: "Pending", count: pendingCount, pulse: pendingCount > 0 },
-                  { key: "failed", label: "Failed", count: failedCount },
-                ].map((item) => (
-                  <button
-                    key={item.key}
-                    onClick={() => setDonationStatusFilter(item.key)}
-                    className={`px-3 py-1.5 rounded text-xs font-medium transition flex items-center space-x-1.5 cursor-pointer ${
-                      donationStatusFilter === item.key
-                        ? "bg-navy text-white shadow-sm"
-                        : "bg-pearl text-body hover:bg-gray-200"
-                    }`}
+            {/* Top Toolbar: Filters Dropdowns, Search & Refresh/Sync Button */}
+            <div ref={donationToolbarRef} className="scroll-mt-20 md:scroll-mt-24">
+            <DonationMobileBar
+              filters={donationFilters}
+              programOptions={programFilterOptions}
+              activeProgram={donationProgramFilter}
+              onProgramFilter={handleDonationProgramChange}
+              totalCount={donations.length}
+              totalPaidSum={totalVerifiedSum}
+              loading={loading}
+              active={donationStatusFilter}
+              onFilter={setDonationStatusFilter}
+              search={donationSearch}
+              onSearch={setDonationSearch}
+              refreshing={syncingGateway}
+              onRefresh={handleSyncGateway}
+            />
+            <div className="hidden md:flex flex-col xl:flex-row justify-between items-stretch xl:items-center gap-3 bg-white p-4 rounded-xl border border-rule shadow-sm">
+              {/* Filter Dropdowns: Status + Program */}
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2">
+                  <label htmlFor="donation-status-filter" className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Status
+                  </label>
+                  <select
+                    id="donation-status-filter"
+                    value={donationStatusFilter}
+                    onChange={(e) => setDonationStatusFilter(e.target.value)}
+                    className="h-10 pl-3 pr-8 rounded-xl border border-slate-200 bg-white hover:border-slate-300 focus:border-[#e0c179] focus:ring-2 focus:ring-[#e0c179]/30 text-xs sm:text-sm font-semibold text-navy outline-none cursor-pointer transition-all"
                   >
-                    <span>{item.label}</span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                        donationStatusFilter === item.key
-                          ? "bg-white/20 text-white"
-                          : item.key === "pending" && (item as any).pulse
-                          ? "bg-amber-200 text-amber-900"
-                          : "bg-gray-200 text-gray-700"
-                      }`}
-                    >
-                      {item.count}
-                    </span>
+                    {donationFilters.map((item) => (
+                      <option key={item.key} value={item.key}>
+                        {item.label} ({item.count})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label htmlFor="donation-program-filter" className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Program
+                  </label>
+                  <select
+                    id="donation-program-filter"
+                    value={donationProgramFilter}
+                    onChange={(e) => handleDonationProgramChange(e.target.value)}
+                    className="h-10 pl-3 pr-8 rounded-xl border border-slate-200 bg-white hover:border-slate-300 focus:border-[#e0c179] focus:ring-2 focus:ring-[#e0c179]/30 text-xs sm:text-sm font-semibold text-navy outline-none cursor-pointer transition-all max-w-[260px]"
+                  >
+                    <option value="all">
+                      All Programmes ({donations.length} &bull; {formatCompactINR(totalVerifiedSum)})
+                    </option>
+                    {programFilterOptions.map((prog) => (
+                      <option key={prog.slug} value={prog.slug}>
+                        {prog.title} ({prog.count} &bull; {formatCompactINR(prog.paidSum)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {(donationStatusFilter !== "all" || donationProgramFilter !== "all" || donationSearch.trim() !== "") && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDonationStatusFilter("all");
+                      handleDonationProgramChange("all");
+                      setDonationSearch("");
+                    }}
+                    className="h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-slate-600 hover:text-navy transition cursor-pointer"
+                  >
+                    Reset
                   </button>
-                ))}
+                )}
               </div>
 
               {/* Search Toolbar & Refresh Button */}
-              <div className="flex flex-1 flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full lg:ml-4">
+              <div className="flex flex-1 flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full">
                 <div className="relative flex-1 w-full group">
                   <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400 group-focus-within:text-[#b98a2e] transition-colors">
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
-                    </svg>
+                    <AdminIcon name="search" className="w-4 h-4" />
                   </div>
                   <input
                     type="text"
@@ -1865,36 +2312,23 @@ export default function AdminDashboard({
                       className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-700 transition cursor-pointer"
                       title="Clear search"
                     >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12" />
-                      </svg>
+                      <AdminIcon name="close" className="w-4 h-4" />
                     </button>
                   )}
                 </div>
 
                 {/* Refresh Button */}
                 <button
-                  onClick={handleSyncRazorpay}
-                  disabled={syncingRazorpay}
+                  onClick={handleSyncGateway}
+                  disabled={syncingGateway}
                   className="inline-flex items-center justify-center space-x-2 px-4 py-2.5 rounded-xl bg-gold hover:bg-gold-dark text-white text-xs font-semibold shadow-xs transition-all disabled:opacity-60 cursor-pointer whitespace-nowrap active:scale-95 shrink-0"
-                  title="Refresh and check pending payments status from Razorpay"
+                  title="Refresh and check pending payments status from Cashfree"
                 >
-                  <svg
-                    className={`w-4 h-4 ${syncingRazorpay ? "animate-spin" : ""}`}
-                    fill="none"
-                    stroke="currentColor"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      strokeWidth="2"
-                      d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                    />
-                  </svg>
-                  <span>{syncingRazorpay ? "Refreshing..." : "Refresh"}</span>
+                  <AdminIcon name="refresh" className={`w-4 h-4 ${syncingGateway ? "animate-spin" : ""}`} />
+                  <span>{syncingGateway ? "Refreshing..." : "Refresh"}</span>
                 </button>
               </div>
+            </div>
             </div>
 
             {/* Slim Real-Time Notification Strip (After Refresh/Sync Click) */}
@@ -1905,7 +2339,7 @@ export default function AdminDashboard({
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
                     <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-emerald-500"></span>
                   </span>
-                  <span className="font-bold text-slate-900">Razorpay Gateway Audit:</span>
+                  <span className="font-bold text-slate-900">Cashfree Gateway Audit:</span>
                   <span className="text-slate-600">{syncBanner.message}</span>
                   {syncBanner.summary && (
                     <div className="flex items-center gap-2 ml-1 flex-wrap">
@@ -1937,9 +2371,77 @@ export default function AdminDashboard({
               </div>
             )}
 
-            {/* Donations Table */}
-            <div className="bg-white shadow-sm border border-rule rounded-lg overflow-hidden">
-              <div className="overflow-x-auto">
+            {/* Donations Ledger: Responsive Mobile Cards + Desktop Table */}
+            {donationsIncomplete && (
+              <p role="alert" className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+                Some donations could not be loaded, so the list and totals here are not complete. Please reload the page.
+              </p>
+            )}
+            <div ref={donationListRef} className="scroll-mt-24 md:bg-white md:shadow-sm md:border md:border-rule md:rounded-xl md:overflow-hidden">
+              {/* Phones: one small card per donation, the rest is in the details popup */}
+              <div className="md:hidden">
+                {loading ? (
+                  <div className="space-y-2.5" aria-hidden="true">
+                    {[1, 2, 3, 4, 5, 6].map((i) => (
+                      <div key={i} className="flex items-center gap-3 px-4 py-3 bg-white border border-rule rounded-xl shadow-2xs">
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm"><Loading on width="w-32">{null}</Loading></p>
+                          <p className="text-lg leading-tight"><Loading on width="w-20">{null}</Loading></p>
+                        </div>
+                        <Skeleton className="h-6 w-14 shrink-0" />
+                        <svg aria-hidden="true" className="w-4 h-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" />
+                        </svg>
+                      </div>
+                    ))}
+                  </div>
+                ) : filteredDonations.length === 0 ? (
+                  <div className="p-6 text-center text-sm text-slate-500 bg-white border border-rule rounded-xl">
+                    {donationSearch
+                      ? `No donation records found matching "${donationSearch}".`
+                      : "No donation records found matching the selected filters."}
+                  </div>
+                ) : (
+                  <ul className="space-y-2.5">
+                    {pagedDonations.map((don) => {
+                      const status =
+                        don.payment_status === "verified"
+                          ? { label: "Paid", style: "bg-emerald-100 text-emerald-800" }
+                          : don.payment_status === "failed"
+                            ? { label: "Failed", style: "bg-rose-100 text-rose-800" }
+                            : { label: "Pending", style: "bg-amber-100 text-amber-800" };
+                      return (
+                        <li key={don.id}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDonation(don)}
+                            aria-haspopup="dialog"
+                            className="w-full flex items-center gap-3 px-4 py-3 text-left bg-white border border-rule rounded-xl shadow-2xs active:bg-pearl transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-gold"
+                          >
+                            <span className="flex-1 min-w-0">
+                              <span className="block truncate text-sm font-medium text-body">
+                                {don.donor_name || don.donor?.name || "Donor"}
+                              </span>
+                              <span className="block text-lg leading-tight font-bold text-navy">
+                                ₹{Number(don.amount).toLocaleString("en-IN")}
+                              </span>
+                            </span>
+                            <span className={`shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold ${status.style}`}>
+                              {status.label}
+                            </span>
+                            <svg aria-hidden="true" className="w-4 h-4 shrink-0 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7 7" />
+                            </svg>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+
+              {/* Desktop Table View (md+) */}
+              <div className="hidden md:block overflow-x-auto">
                 <table className="min-w-full divide-y divide-rule text-left text-xs table-fixed">
                   <thead className="bg-cream text-navy uppercase font-semibold">
                     <tr>
@@ -1989,12 +2491,12 @@ export default function AdminDashboard({
                               No donation records found matching &ldquo;<span className="font-semibold text-slate-700">{donationSearch}</span>&rdquo;.
                             </span>
                           ) : (
-                            "No donation records found matching current status filter."
+                            "No donation records found matching the selected filters."
                           )}
                         </td>
                       </tr>
                     ) : (
-                      filteredDonations.map((don) => (
+                      pagedDonations.map((don) => (
                         <tr key={don.id}>
                           <td className="px-4 py-3.5 whitespace-nowrap align-middle">
                             <span className="font-mono font-bold text-navy">{don.reference}</span>
@@ -2021,7 +2523,7 @@ export default function AdminDashboard({
                               )}
                             </div>
                             <p className="text-gray-500 truncate text-[11px]">{don.donor_email || don.donor?.email}</p>
-                            <p className="text-[11px] text-gray-400">{don.donor_phone || don.donor?.phone}</p>
+                            <p className="text-[11px] text-gray-400">{displayMobile(don.donor_phone || don.donor?.phone)}</p>
                           </td>
                           <td className="px-4 py-3.5 whitespace-nowrap align-middle">
                             {getProgramBadge(don.designation)}
@@ -2117,6 +2619,15 @@ export default function AdminDashboard({
                   </tbody>
                 </table>
               </div>
+
+              <Pagination
+                page={currentDonationPage}
+                pageSize={DONATIONS_PER_PAGE}
+                total={filteredDonations.length}
+                loading={loading}
+                onChange={goToDonationPage}
+                label="donations"
+              />
             </div>
           </div>
         )}
@@ -2163,7 +2674,7 @@ export default function AdminDashboard({
                   Foundation Programmes & Database Control Center
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-2xl">
-                  Har donation in programmes me se kisi ek mission ke liye allocate hoti hai. Naye programme add karein, active/inactive karein, ya edit/delete karein — sab database table <code>programms</code> se live handle hota hai.
+                  Manage foundation programmes stored in the <code>programms</code> table — create, edit, delete, or switch programmes between active and inactive.
                 </p>
               </div>
 
@@ -2174,16 +2685,6 @@ export default function AdminDashboard({
                 >
                   <span className="text-sm">+</span>
                   <span>Add New Programme</span>
-                </button>
-
-                <button
-                  onClick={reloadPrograms}
-                  disabled={loadingPrograms}
-                  className="px-3.5 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-xs transition cursor-pointer flex items-center space-x-1.5"
-                  title="Reload from MySQL"
-                >
-                  <span className={loadingPrograms ? "animate-spin" : ""}>↻</span>
-                  <span>Refresh</span>
                 </button>
 
                 <button
@@ -2206,22 +2707,27 @@ export default function AdminDashboard({
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <div className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-2xs">
                     <span className="text-xs font-semibold text-slate-500 block uppercase">Total in Database</span>
-                    <p className="text-xl font-bold text-navy mt-0.5">{programsList.length} Initiatives</p>
+                    <p className="text-xl font-bold text-navy mt-0.5"><Loading on={loading} width="w-5">{programsList.length}</Loading> Initiatives</p>
                     <p className="text-[11px] text-slate-500 mt-1">Stored in table <code>programms</code></p>
                   </div>
                   <div className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-2xs">
-                    <span className="text-xs font-semibold text-slate-500 block uppercase">Active & Visible</span>
-                    <p className="text-xl font-bold text-emerald-700 mt-0.5">{activeCount} Live on Website</p>
+                    <span className="text-xs font-semibold text-slate-500 block uppercase">Active</span>
+                    <p className="text-xl font-bold text-emerald-700 mt-0.5"><Loading on={loading} width="w-5">{activeCount}</Loading> Live on Website</p>
                     <p className="text-[11px] text-emerald-600 mt-1">Publicly accepting donations</p>
                   </div>
                   <div className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-2xs">
-                    <span className="text-xs font-semibold text-slate-500 block uppercase">Paused / Inactive</span>
-                    <p className="text-xl font-bold text-slate-600 mt-0.5">{inactiveCount} Inactive</p>
+                    <span className="text-xs font-semibold text-slate-500 block uppercase">Inactive</span>
+                    <p className="text-xl font-bold text-slate-600 mt-0.5"><Loading on={loading} width="w-5">{inactiveCount}</Loading> Inactive</p>
                     <p className="text-[11px] text-slate-500 mt-1">Hidden from public donation form</p>
                   </div>
                   <div className="bg-white rounded-xl border border-slate-200/90 p-4 shadow-2xs">
                     <span className="text-xs font-semibold text-slate-500 block uppercase">Settled Program Funds</span>
-                    <p className="text-xl font-bold text-emerald-700 mt-0.5">₹{totalVerifiedSum.toLocaleString("en-IN")}.00</p>
+                    <p
+                      className="text-xl font-bold text-emerald-700 mt-0.5"
+                      title={loading ? undefined : `₹${totalVerifiedSum.toLocaleString("en-IN")}.00`}
+                    >
+                      <Loading on={loading} width="w-16">{formatCompactINR(totalVerifiedSum)}</Loading>
+                    </p>
                     <p className="text-[11px] text-emerald-600 mt-1">100% routed to verified bank account</p>
                   </div>
                 </div>
@@ -2231,7 +2737,7 @@ export default function AdminDashboard({
             {/* Filter & Search Bar */}
             <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               {/* Filter Tabs */}
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 {[
                   { id: "all", label: "All Programmes", count: programsList.length },
                   { id: "active", label: "Active", count: programsList.filter((p) => p.status === "active").length },
@@ -2239,7 +2745,7 @@ export default function AdminDashboard({
                 ].map((f) => (
                   <button
                     key={f.id}
-                    onClick={() => setProgramFilter(f.id as any)}
+                    onClick={() => setProgramFilter(f.id as "all" | "active" | "inactive")}
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 ${
                       programFilter === f.id
                         ? "bg-navy text-white shadow-xs"
@@ -2250,7 +2756,7 @@ export default function AdminDashboard({
                     <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
                       programFilter === f.id ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
                     }`}>
-                      {f.count}
+                      <Loading on={loading} width="w-3">{f.count}</Loading>
                     </span>
                   </button>
                 ))}
@@ -2291,6 +2797,35 @@ export default function AdminDashboard({
                 return matchStatus && matchSearch;
               });
 
+              if (loading && programsList.length === 0) {
+                return (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6" aria-hidden="true">
+                    {[1, 2, 3, 4].map((i) => (
+                      <div key={i} className="bg-white rounded-2xl border border-slate-200/90 p-4 sm:p-6 shadow-xs min-w-0">
+                        <Skeleton className="h-4 w-40" />
+                        <Skeleton className="h-5 w-32 mt-3" />
+                        <Skeleton className="h-3.5 w-3/4 mt-2" />
+                        <Skeleton className="h-3 w-full mt-4" />
+                        <Skeleton className="h-3 w-5/6 mt-2" />
+                        <div className="mt-4 bg-pearl/60 rounded-xl p-3.5 border border-rule/70 space-y-2.5">
+                          <p className="text-xs font-bold text-slate-700 uppercase tracking-wide border-b border-rule/60 pb-2">
+                            Live Donation Allocation
+                          </p>
+                          <div className="grid grid-cols-1 xs:grid-cols-3 gap-2.5">
+                            {["Funds Raised:", "Donors:", "Pending Funds:"].map((label) => (
+                              <div key={label}>
+                                <span className="text-[10px] text-slate-500 uppercase block font-medium">{label}</span>
+                                <Skeleton className="h-4 w-14 mt-1" />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              }
+
               if (displayList.length === 0) {
                 return (
                   <div className="bg-white rounded-2xl border border-slate-200/90 p-12 text-center shadow-xs">
@@ -2316,7 +2851,6 @@ export default function AdminDashboard({
               return (
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   {displayList.map((prog) => {
-                    // Compute real-time donation metrics for this programme
                     const progDonations = donations.filter(
                       (d) =>
                         d.designation === prog.slug ||
@@ -2335,7 +2869,7 @@ export default function AdminDashboard({
                     return (
                       <div
                         key={prog.id || prog.slug}
-                        className={`bg-white rounded-2xl border transition-all p-5 sm:p-6 flex flex-col justify-between shadow-xs hover:shadow-md ${
+                        className={`bg-white rounded-2xl border transition-all p-4 sm:p-6 flex flex-col justify-between shadow-xs hover:shadow-md min-w-0 ${
                           isActive ? "border-slate-200/90" : "border-slate-300 bg-slate-50/50 opacity-90"
                         }`}
                       >
@@ -2363,24 +2897,12 @@ export default function AdminDashboard({
                                 <span>{prog.title}</span>
                               </h3>
                               <p className="text-xs font-semibold text-gold-dark">
-                                "{prog.tagline}"
+                                &ldquo;{prog.tagline}&rdquo;
                               </p>
                             </div>
 
-                            {/* Status Pill & Action Buttons */}
+                            {/* Action Buttons */}
                             <div className="flex items-center gap-2 shrink-0">
-                              {isActive ? (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                                  <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                                  Active
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-600 bg-slate-100 px-2.5 py-1 rounded-full border border-slate-300">
-                                  <span className="w-2 h-2 rounded-full bg-slate-400"></span>
-                                  Inactive
-                                </span>
-                              )}
-
                               {/* Edit Button */}
                               <button
                                 onClick={() => handleOpenEditProgram(prog)}
@@ -2414,7 +2936,7 @@ export default function AdminDashboard({
 
                           {/* Live Donation Funding Box */}
                           <div className="mt-4 bg-pearl/60 rounded-xl p-3.5 border border-rule/70 space-y-2.5">
-                            <div className="flex items-center justify-between border-b border-rule/60 pb-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule/60 pb-2">
                               <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">
                                 Live Donation Allocation
                               </span>
@@ -2424,11 +2946,14 @@ export default function AdminDashboard({
                               </span>
                             </div>
 
-                            <div className="grid grid-cols-3 gap-2 text-left">
+                            <div className="grid grid-cols-1 xs:grid-cols-3 gap-2.5 text-left">
                               <div>
                                 <span className="text-[10px] text-slate-500 uppercase block font-medium">Funds Raised:</span>
-                                <span className="text-sm sm:text-base font-bold text-emerald-800">
-                                  ₹{verifiedSum.toLocaleString("en-IN")}
+                                <span
+                                  className="text-sm sm:text-base font-bold text-emerald-800"
+                                  title={`₹${verifiedSum.toLocaleString("en-IN")}.00`}
+                                >
+                                  {formatCompactINR(verifiedSum)}
                                 </span>
                               </div>
                               <div>
@@ -2438,9 +2963,12 @@ export default function AdminDashboard({
                                 </span>
                               </div>
                               <div>
-                                <span className="text-[10px] text-slate-500 uppercase block font-medium">In Pipeline:</span>
-                                <span className="text-sm sm:text-base font-bold text-amber-700">
-                                  ₹{pendingSum.toLocaleString("en-IN")}
+                                <span className="text-[10px] text-slate-500 uppercase block font-medium">Pending Funds:</span>
+                                <span
+                                  className="text-sm sm:text-base font-bold text-amber-700"
+                                  title={`Awaiting verification: ₹${pendingSum.toLocaleString("en-IN")}.00`}
+                                >
+                                  {formatCompactINR(pendingSum)}
                                 </span>
                               </div>
                             </div>
@@ -2448,8 +2976,8 @@ export default function AdminDashboard({
 
                           {/* Facts preview if available */}
                           {prog.facts && Array.isArray(prog.facts) && prog.facts.length > 0 && (
-                            <div className="mt-4 grid grid-cols-3 gap-2">
-                              {prog.facts.slice(0, 3).map((s: any, idx: number) => (
+                            <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-2">
+                              {prog.facts.slice(0, 3).map((s: { prefix?: string; value: number | string; suffix?: string; label: string }, idx: number) => (
                                 <div key={idx} className="bg-slate-50 rounded-lg p-2.5 border border-slate-100 text-center">
                                   <span className="text-xs font-bold text-navy block">
                                     {s.prefix || ""}{s.value}{s.suffix || ""}
@@ -2465,22 +2993,19 @@ export default function AdminDashboard({
 
                         {/* Bottom Action Footer with Toggle & Links */}
                         <div className="mt-5 pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-                          {/* Toggle Active / Inactive Button */}
-                          <button
+                          <StatusPillButton
+                            status={prog.status}
+                            updating={togglingProgramId === prog.id}
                             onClick={() => handleToggleProgramStatus(prog)}
-                            disabled={togglingProgramId === prog.id}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 border ${
-                              isActive
-                                ? "bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-300"
-                                : "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300"
-                            }`}
-                          >
-                            <span>{togglingProgramId === prog.id ? "↻ Updating..." : isActive ? "Pause / Inactivate" : "✓ Activate"}</span>
-                          </button>
+                          />
 
                           <div className="flex items-center gap-2">
                             <a
-                              href={`http://localhost:3000/ngo/programmes/${prog.slug}`}
+                              href={
+                                ["education", "health", "livelihoods", "environment"].includes(prog.slug)
+                                  ? `${PUBLIC_SITE_URL}/programmes/${encodeURIComponent(prog.slug)}`
+                                  : `${PUBLIC_SITE_URL}/programmes/view?slug=${encodeURIComponent(prog.slug)}`
+                              }
                               target="_blank"
                               rel="noopener noreferrer"
                               className="text-xs font-semibold text-slate-600 hover:text-navy transition flex items-center space-x-1"
@@ -2491,14 +3016,478 @@ export default function AdminDashboard({
 
                             <button
                               onClick={() => {
-                                setDonationSearch(prog.slug);
-                                navigateTab("amount");
+                                setDonationSearch("");
+                                navigateTab("amount", { programSlug: prog.slug });
                               }}
                               className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-navy hover:bg-navy-2 text-white text-xs font-semibold transition cursor-pointer shadow-2xs hover:shadow active:scale-95"
                             >
                               <span>Donations &rarr;</span>
                             </button>
                           </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* DYNAMIC SECTION 4: GIFTPAY CARDS MANAGER                                  */}
+        {/* (Backed by MySQL table `gift_pays` for Home page "What your gift pays")   */}
+        {/* ========================================================================= */}
+        {activeTab === "giftpay" && (
+          <div className="space-y-6">
+            {giftPayBanner && (
+              <div
+                className={`p-4 rounded-xl border flex items-center justify-between gap-3 text-xs font-semibold shadow-xs transition-all animate-fade-in ${
+                  giftPayBanner.type === "success"
+                    ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    : "bg-rose-50 text-rose-800 border-rose-200"
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span>{giftPayBanner.type === "success" ? "✓" : "⚠"}</span>
+                  <span>{giftPayBanner.message}</span>
+                </div>
+                <button
+                  onClick={() => setGiftPayBanner(null)}
+                  className="text-slate-400 hover:text-slate-700 text-sm font-bold cursor-pointer"
+                >
+                  &times;
+                </button>
+              </div>
+            )}
+
+            {/* Header */}
+            <div className="bg-white rounded-2xl border border-rule p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-navy">
+                  GiftPay Impact Cards
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-2xl">
+                  Create, edit, set active or inactive, or remove donation impact cards for supporters. Configure preset amounts, impact descriptions in English &amp; Hindi, display order, and target programmes.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <button
+                  onClick={handleOpenAddGiftPay}
+                  className="px-4 py-2.5 rounded-xl bg-gold hover:bg-gold-dark text-navy text-xs font-bold shadow-xs hover:shadow transition cursor-pointer flex items-center space-x-2 active:scale-95"
+                >
+                  <span className="text-sm">+</span>
+                  <span>Add Gift Card</span>
+                </button>
+
+                <a
+                  href={`${PUBLIC_SITE_URL}/`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2.5 rounded-xl bg-navy hover:bg-navy-2 text-white text-xs font-semibold shadow-xs transition flex items-center space-x-1.5"
+                >
+                  <span>View Home Page</span>
+                  <span>↗</span>
+                </a>
+              </div>
+            </div>
+
+            {/* Filter & Search Bar */}
+            <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "all", label: "All Cards", count: giftPaysList.length },
+                  { id: "active", label: "Active", count: giftPaysList.filter((g) => g.status === "active").length },
+                  { id: "inactive", label: "Inactive", count: giftPaysList.filter((g) => g.status === "inactive").length },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setGiftPayFilter(f.id as "all" | "active" | "inactive")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 ${
+                      giftPayFilter === f.id
+                        ? "bg-navy text-white shadow-xs"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    <span>{f.label}</span>
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      giftPayFilter === f.id ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                    }`}>
+                      <Loading on={loading} width="w-3">{f.count}</Loading>
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-72">
+                <input
+                  type="text"
+                  value={giftPaySearch}
+                  onChange={(e) => setGiftPaySearch(e.target.value)}
+                  placeholder="Search amount, covers, programme..."
+                  className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-navy"
+                />
+                <span className="absolute left-2.5 top-1.5 text-slate-400 text-xs">🔍</span>
+                {giftPaySearch && (
+                  <button
+                    onClick={() => setGiftPaySearch("")}
+                    className="absolute right-2 top-1 text-slate-400 hover:text-slate-600 text-sm cursor-pointer"
+                  >
+                    &times;
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* GiftPay Cards Grid */}
+            {(() => {
+              const displayGiftCards = giftPaysList.filter((g) => {
+                const matchStatus = giftPayFilter === "all" ? true : g.status === giftPayFilter;
+                const q = giftPaySearch.toLowerCase().trim();
+                const matchSearch =
+                  !q ||
+                  String(g.amount).includes(q) ||
+                  g.covers.toLowerCase().includes(q) ||
+                  (g.covers_hi && g.covers_hi.toLowerCase().includes(q)) ||
+                  g.programme_slug.toLowerCase().includes(q);
+                return matchStatus && matchSearch;
+              });
+
+              if (loading && giftPaysList.length === 0) {
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+                    {[1, 2, 3, 4].map((i) => (
+                      <div key={i} className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
+                        <Skeleton className="h-8 w-24" />
+                        <Skeleton className="h-4 w-full" />
+                        <Skeleton className="h-4 w-3/4" />
+                        <Skeleton className="h-8 w-full mt-4" />
+                      </div>
+                    ))}
+                  </div>
+                );
+              }
+
+              if (displayGiftCards.length === 0) {
+                return (
+                  <div className="bg-white rounded-2xl border border-slate-200/90 p-12 text-center shadow-xs">
+                    <h3 className="text-base font-bold text-navy">No GiftPay Cards Found</h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {giftPaySearch
+                        ? `No cards matching "${giftPaySearch}".`
+                        : "Click below to add your first GiftPay impact card."}
+                    </p>
+                    <button
+                      onClick={handleOpenAddGiftPay}
+                      className="mt-4 px-4 py-2 rounded-xl bg-navy text-white text-xs font-semibold shadow-xs hover:bg-navy-2 transition cursor-pointer"
+                    >
+                      + Add Gift Card
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
+                  {displayGiftCards.map((item) => {
+                    const isActive = item.status === "active";
+                    return (
+                      <div
+                        key={item.id}
+                        className={`bg-white rounded-2xl border p-5 flex flex-col justify-between shadow-xs hover:shadow-md transition-all min-w-0 ${
+                          isActive ? "border-slate-200/90" : "border-slate-300 bg-slate-50/60 opacity-85"
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="text-2xl font-extrabold text-navy tracking-tight">
+                              ₹{Number(item.amount).toLocaleString("en-IN")}
+                            </span>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                onClick={() => handleOpenEditGiftPay(item)}
+                                className="w-7 h-7 rounded-lg border border-slate-200 hover:border-navy text-slate-600 hover:text-navy flex items-center justify-center transition cursor-pointer bg-white text-xs"
+                                title="Edit GiftPay Card"
+                              >
+                                ✎
+                              </button>
+                              <button
+                                onClick={() => setDeletingGiftPay(item)}
+                                className="w-7 h-7 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-600 flex items-center justify-center transition cursor-pointer bg-white text-xs"
+                                title="Delete GiftPay Card"
+                              >
+                                🗑
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
+                            {getProgramBadge(item.programme_slug)}
+                            <span className="text-[10px] font-mono text-slate-400">
+                              #{item.sort_order}
+                            </span>
+                          </div>
+
+                          <p className="text-xs text-slate-700 mt-3 leading-relaxed">
+                            {item.covers}
+                          </p>
+                          {item.covers_hi && (
+                            <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed border-t border-slate-100 pt-1.5">
+                              {item.covers_hi}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-start">
+                          <StatusPillButton
+                            status={item.status}
+                            updating={togglingGiftPayId === item.id}
+                            onClick={() => handleToggleGiftPayStatus(item)}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {/* ========================================================================= */}
+        {/* TAB 5: TESTIMONIALS ("In Their Words" Carousel Management)                 */}
+        {/* ========================================================================= */}
+        {activeTab === "testimonials" && (
+          <div className="space-y-6">
+            {testimonialBanner && (
+              <div
+                className={`p-3.5 rounded-xl border text-xs flex items-center justify-between shadow-xs ${
+                  testimonialBanner.type === "success"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                    : "bg-rose-50 border-rose-200 text-rose-900"
+                }`}
+              >
+                <div className="flex items-center space-x-2">
+                  <span>{testimonialBanner.type === "success" ? "✓" : "⚠️"}</span>
+                  <span className="font-medium">{testimonialBanner.message}</span>
+                </div>
+                <button
+                  onClick={() => setTestimonialBanner(null)}
+                  className="text-slate-400 hover:text-slate-700 text-sm font-bold cursor-pointer"
+                >
+                  &times;
+                </button>
+              </div>
+            )}
+
+            {/* Header */}
+            <div className="bg-white rounded-2xl border border-rule p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-navy">
+                  Testimonials
+                </h2>
+                <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-2xl">
+                  Manage donor, CSR partner, and volunteer testimonials shown in the &ldquo;Why people stay with us.&rdquo; carousel on the home page.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <button
+                  onClick={handleOpenAddTestimonial}
+                  className="px-4 py-2.5 rounded-xl bg-gold hover:bg-gold-dark text-navy text-xs font-bold shadow-xs hover:shadow transition cursor-pointer flex items-center space-x-2 active:scale-95"
+                >
+                  <span className="text-sm">+</span>
+                  <span>Add Testimonial</span>
+                </button>
+
+                <a
+                  href={`${PUBLIC_SITE_URL}/`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-4 py-2.5 rounded-xl bg-navy hover:bg-navy-2 text-white text-xs font-semibold shadow-xs transition flex items-center space-x-1.5"
+                >
+                  <span>View Home Page</span>
+                  <span>↗</span>
+                </a>
+              </div>
+            </div>
+
+            {/* Filter & Search Bar */}
+            <div className="bg-white rounded-xl border border-slate-200/90 p-3.5 shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "all", label: "All", count: testimonialsList.length },
+                  { id: "active", label: "Active", count: testimonialsList.filter((t) => t.status === "active").length },
+                  { id: "inactive", label: "Inactive", count: testimonialsList.filter((t) => t.status === "inactive").length },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    onClick={() => setTestimonialFilter(f.id as "all" | "active" | "inactive")}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center space-x-1.5 ${
+                      testimonialFilter === f.id
+                        ? "bg-navy text-white shadow-xs"
+                        : "text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    <span>{f.label}</span>
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      testimonialFilter === f.id ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"
+                    }`}>
+                      <Loading on={loading} width="w-3">{f.count}</Loading>
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full sm:w-72">
+                <input
+                  type="text"
+                  value={testimonialSearch}
+                  onChange={(e) => setTestimonialSearch(e.target.value)}
+                  placeholder="Search name, role, quote..."
+                  className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800 placeholder-slate-400 focus:outline-hidden focus:border-navy"
+                />
+                <span className="absolute left-2.5 top-1.5 text-slate-400 text-xs">🔍</span>
+                {testimonialSearch && (
+                  <button
+                    onClick={() => setTestimonialSearch("")}
+                    className="absolute right-2 top-1 text-slate-400 hover:text-slate-600 text-sm cursor-pointer"
+                  >
+                    &times;
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Testimonials Cards Grid */}
+            {(() => {
+              const displayTestimonials = testimonialsList.filter((t) => {
+                const matchStatus = testimonialFilter === "all" ? true : t.status === testimonialFilter;
+                const q = testimonialSearch.toLowerCase().trim();
+                const matchSearch =
+                  !q ||
+                  t.name.toLowerCase().includes(q) ||
+                  (t.name_hi && t.name_hi.toLowerCase().includes(q)) ||
+                  t.role.toLowerCase().includes(q) ||
+                  (t.role_hi && t.role_hi.toLowerCase().includes(q)) ||
+                  t.quote.toLowerCase().includes(q) ||
+                  (t.quote_hi && t.quote_hi.toLowerCase().includes(q));
+                return matchStatus && matchSearch;
+              });
+
+              if (loading && testimonialsList.length === 0) {
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                    {[1, 2, 3].map((i) => (
+                      <div key={i} className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3">
+                        <Skeleton className="h-5 w-8" />
+                        <Skeleton className="h-16 w-full" />
+                        <Skeleton className="h-8 w-1/2" />
+                      </div>
+                    ))}
+                  </div>
+                );
+              }
+
+              if (displayTestimonials.length === 0) {
+                return (
+                  <div className="bg-white rounded-2xl border border-slate-200/90 p-12 text-center shadow-xs">
+                    <h3 className="text-base font-bold text-navy">No Testimonials Found</h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      {testimonialSearch
+                        ? `No testimonials matching "${testimonialSearch}".`
+                        : "Click below to add your first supporter testimonial."}
+                    </p>
+                    <button
+                      onClick={handleOpenAddTestimonial}
+                      className="mt-4 px-4 py-2 rounded-xl bg-navy text-white text-xs font-semibold shadow-xs hover:bg-navy-2 transition cursor-pointer"
+                    >
+                      + Add Testimonial
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+                  {displayTestimonials.map((item) => {
+                    const isActive = item.status === "active";
+                    const initials = item.name
+                      .replace(/^(Dr|Mr|Mrs|Ms)\.?\s+/i, "")
+                      .split(" ")
+                      .map((w) => w[0])
+                      .join("")
+                      .slice(0, 2)
+                      .toUpperCase();
+                    return (
+                      <div
+                        key={item.id}
+                        className={`bg-white rounded-2xl border p-5 flex flex-col justify-between shadow-xs hover:shadow-md transition-all min-w-0 ${
+                          isActive ? "border-slate-200/90" : "border-slate-300 bg-slate-50/60 opacity-85"
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-2xl leading-none font-serif text-gold-dark font-bold select-none">
+                                &ldquo;
+                              </span>
+                              <span className="text-[10px] font-mono text-slate-400">
+                                #{item.sort_order}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                onClick={() => handleOpenEditTestimonial(item)}
+                                className="w-7 h-7 rounded-lg border border-slate-200 hover:border-navy text-slate-600 hover:text-navy flex items-center justify-center transition cursor-pointer bg-white text-xs"
+                                title="Edit Testimonial"
+                              >
+                                ✎
+                              </button>
+                              <button
+                                onClick={() => setDeletingTestimonial(item)}
+                                className="w-7 h-7 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-600 flex items-center justify-center transition cursor-pointer bg-white text-xs"
+                                title="Delete Testimonial"
+                              >
+                                🗑
+                              </button>
+                            </div>
+                          </div>
+
+                          <p className="text-xs sm:text-sm text-slate-800 mt-2.5 leading-relaxed font-medium">
+                            {item.quote}
+                          </p>
+                          {item.quote_hi && (
+                            <p className="text-[11px] text-slate-500 mt-2 leading-relaxed border-t border-slate-100 pt-2">
+                              {item.quote_hi}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <div className="w-9 h-9 rounded-full bg-cream text-gold-dark font-bold flex items-center justify-center text-xs shrink-0 border border-gold/30">
+                              {initials || "TM"}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-navy truncate">
+                                {item.name}
+                                {item.name_hi ? ` (${item.name_hi})` : ""}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {item.role}
+                              </p>
+                            </div>
+                          </div>
+
+                          <StatusPillButton
+                            status={item.status}
+                            updating={togglingTestimonialId === item.id}
+                            onClick={() => handleToggleTestimonialStatus(item)}
+                          />
                         </div>
                       </div>
                     );
@@ -2528,7 +3517,7 @@ export default function AdminDashboard({
 
             <div className="text-xs space-y-2">
               <p><strong>From:</strong> {selectedEnquiry.name} ({selectedEnquiry.email})</p>
-              <p><strong>Phone:</strong> {selectedEnquiry.phone || "Not provided"}</p>
+              <p><strong>Phone:</strong> {displayMobile(selectedEnquiry.phone) || "Not provided"}</p>
               <p><strong>Type:</strong> <span className="uppercase font-bold">{selectedEnquiry.type}</span></p>
               <div className="p-3 bg-pearl rounded border border-rule text-body mt-2 text-sm leading-relaxed">
                 {selectedEnquiry.message}
@@ -2560,8 +3549,13 @@ export default function AdminDashboard({
 
       {/* Donation Details Modal (Eye Icon Popup) */}
       {selectedDonation && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-5 sm:p-6 space-y-3.5 shadow-2xl border border-rule">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedDonation(null);
+          }}
+        >
+          <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-3.5 shadow-2xl border border-rule">
             {/* Modal Header */}
             <div className="flex justify-between items-start border-b border-rule pb-3">
               <div className="space-y-0.5">
@@ -2634,15 +3628,15 @@ export default function AdminDashboard({
                 <p className="text-rose-800 text-[11px]">
                   {selectedDonation.admin_notes || "Payment cancelled by donor or declined by issuing bank."}
                 </p>
-                <div className="flex gap-2 pt-0.5">
+                <div className="flex flex-wrap gap-2 pt-0.5">
                   <a
-                    href={`tel:${selectedDonation.donor_phone}`}
+                    href={`tel:+${mobileForLink(selectedDonation.donor_phone)}`}
                     className="px-2.5 py-1 rounded bg-rose-700 hover:bg-rose-800 text-white text-[11px] font-medium transition"
                   >
                     📞 Call
                   </a>
                   <a
-                    href={`https://wa.me/${(selectedDonation.donor_phone || "").replace(/\D/g, "")}?text=${encodeURIComponent(
+                    href={`https://wa.me/${mobileForLink(selectedDonation.donor_phone)}?text=${encodeURIComponent(
                       `Namaste ${selectedDonation.donor_name}, thank you for supporting Radiant India Foundation. We noticed your contribution of ₹${Number(
                         selectedDonation.amount
                       ).toLocaleString("en-IN")} did not complete. Would you like assistance?`
@@ -2666,7 +3660,7 @@ export default function AdminDashboard({
             )}
 
             {selectedDonation.payment_status === "pending" && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 py-2.5 px-3.5 flex items-center justify-between text-xs">
+              <div className="rounded-xl bg-amber-50 border border-amber-200 py-2.5 px-3.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center space-x-2 text-amber-900 font-bold">
                   <span className="w-2 h-2 rounded-full bg-amber-500 animate-ping"></span>
                   <span>Payment In Progress / Awaiting Confirmation</span>
@@ -2686,9 +3680,7 @@ export default function AdminDashboard({
               {/* Card A: Donor Details */}
               <div className="bg-pearl/50 rounded-xl p-3.5 border border-rule space-y-2.5">
                 <div className="flex items-center space-x-1.5 border-b border-rule/60 pb-1.5">
-                  <svg className="w-4 h-4 text-navy" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7 7z" />
-                  </svg>
+                  <AdminIcon name="user" className="w-4 h-4 text-navy" />
                   <h4 className="font-bold text-navy text-xs uppercase tracking-wider">Donor Details</h4>
                 </div>
 
@@ -2718,10 +3710,10 @@ export default function AdminDashboard({
                   <div>
                     <span className="text-[10px] text-gray-500 block uppercase">Phone:</span>
                     <a
-                      href={`tel:${selectedDonation.donor_phone}`}
+                      href={`tel:+${mobileForLink(selectedDonation.donor_phone)}`}
                       className="font-medium text-navy hover:underline"
                     >
-                      {selectedDonation.donor_phone}
+                      {displayMobile(selectedDonation.donor_phone)}
                     </a>
                   </div>
 
@@ -2744,9 +3736,7 @@ export default function AdminDashboard({
               {/* Card B: Payment Details */}
               <div className="bg-pearl/50 rounded-xl p-3.5 border border-rule space-y-2.5">
                 <div className="flex items-center space-x-1.5 border-b border-rule/60 pb-1.5">
-                  <svg className="w-4 h-4 text-navy" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                  </svg>
+                  <AdminIcon name="donations" className="w-4 h-4 text-navy" />
                   <h4 className="font-bold text-navy text-xs uppercase tracking-wider">Payment Details</h4>
                 </div>
 
@@ -2768,9 +3758,11 @@ export default function AdminDashboard({
                   <div>
                     <span className="text-[10px] text-gray-500 block uppercase">Payment Method:</span>
                     <span className="font-semibold text-navy uppercase text-xs">
-                      {selectedDonation.payment_method === "razorpay"
-                        ? "Razorpay Gateway (Online)"
-                        : (selectedDonation.payment_method || "online").replace(/_/g, " ")}
+                      {selectedDonation.payment_method === "cashfree"
+                        ? "Cashfree Gateway (Online)"
+                        : selectedDonation.payment_method === "razorpay"
+                          ? "Razorpay Gateway (Online)"
+                          : (selectedDonation.payment_method || "online").replace(/_/g, " ")}
                     </span>
                   </div>
 
@@ -2816,13 +3808,11 @@ export default function AdminDashboard({
             <div className="p-3 bg-white rounded-xl border border-rule shadow-2xs space-y-1.5 text-xs">
               <div className="flex items-center justify-between border-b border-rule/50 pb-1.5">
                 <span className="font-bold text-navy flex items-center space-x-1.5 text-xs">
-                  <svg className="w-3.5 h-3.5 text-purple-700" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
-                  </svg>
+                  <AdminIcon name="shield" className="w-3.5 h-3.5 text-purple-700" />
                   <span>80G Tax Exemption</span>
                 </span>
                 <span className="font-mono text-[10px] text-gray-500">
-                  Approval: AAATR0000KF20214
+                  Approval: {siteSettings?.section_80g || DEFAULT_SITE_SETTINGS.section_80g}
                 </span>
               </div>
 
@@ -2853,7 +3843,7 @@ export default function AdminDashboard({
               <button
                 onClick={() => {
                   navigator.clipboard.writeText(
-                    `Radiant India Foundation - Donation Details\nRef: ${selectedDonation.reference}\nDonor: ${selectedDonation.donor_name} (${selectedDonation.donor_email}, ${selectedDonation.donor_phone})\nAmount: ₹${selectedDonation.amount}\nStatus: ${selectedDonation.payment_status}\nTransaction ID: ${selectedDonation.transaction_id || "N/A"}\nNotes: ${selectedDonation.admin_notes || "N/A"}`
+                    `Radiant India Foundation - Donation Details\nRef: ${selectedDonation.reference}\nDonor: ${selectedDonation.donor_name} (${selectedDonation.donor_email}, ${displayMobile(selectedDonation.donor_phone)})\nAmount: ₹${selectedDonation.amount}\nStatus: ${selectedDonation.payment_status}\nTransaction ID: ${selectedDonation.transaction_id || "N/A"}\nNotes: ${selectedDonation.admin_notes || "N/A"}`
                   );
                   setCopiedDetails(true);
                   setTimeout(() => setCopiedDetails(false), 2000);
@@ -2881,12 +3871,12 @@ export default function AdminDashboard({
       {/* ========================================================================= */}
       {isProgramModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in overflow-y-auto"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
           onClick={(e) => {
             if (e.target === e.currentTarget && !isSubmittingProgram) setIsProgramModalOpen(false);
           }}
         >
-          <div className="bg-white rounded-2xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200/90 space-y-4 my-8 relative">
+          <div className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200/90 space-y-4 relative">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
@@ -3013,11 +4003,11 @@ export default function AdminDashboard({
                   </label>
                   <select
                     value={programFormData.status || "active"}
-                    onChange={(e) => setProgramFormData({ ...programFormData, status: e.target.value as any })}
+                    onChange={(e) => setProgramFormData({ ...programFormData, status: e.target.value as "active" | "inactive" })}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-hidden focus:border-navy text-slate-800 bg-white"
                   >
-                    <option value="active">Active (Visible)</option>
-                    <option value="inactive">Inactive (Hidden)</option>
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
                   </select>
                 </div>
               </div>
@@ -3106,7 +4096,7 @@ export default function AdminDashboard({
                 Delete Programme?
               </h3>
               <p className="text-xs text-slate-500 leading-relaxed px-2">
-                Are you sure you want to delete <strong className="text-navy">"{deletingProgram.title}"</strong> from the MySQL <code>programms</code> table?
+                Are you sure you want to delete <strong className="text-navy">&ldquo;{deletingProgram.title}&rdquo;</strong> from the MySQL <code>programms</code> table?
               </p>
             </div>
 
@@ -3126,6 +4116,441 @@ export default function AdminDashboard({
                 className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs hover:shadow transition cursor-pointer flex items-center justify-center gap-1.5"
               >
                 {isDeletingProgram && <span className="animate-spin">↻</span>}
+                <span>Yes, Delete</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit GiftPay Card Modal */}
+      {isGiftPayModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-2xl border border-rule">
+            <div className="flex items-center justify-between border-b border-rule pb-3 mb-4">
+              <div>
+                <h3 className="text-lg font-bold text-navy">
+                  {giftPayModalMode === "add" ? "Add New GiftPay Card" : "Edit GiftPay Card"}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Set preset amount, impact summary, and linked programme.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsGiftPayModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-navy flex items-center justify-center font-bold cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            {giftPayModalErrors.form && (
+              <div className="mb-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 font-semibold">
+                {giftPayModalErrors.form}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveGiftPay} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-navy mb-1">
+                    Amount (₹) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={100}
+                    step={50}
+                    value={giftPayFormData.amount ?? ""}
+                    onChange={(e) => setGiftPayFormData((f) => ({ ...f, amount: Number(e.target.value) }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold text-navy focus:outline-hidden focus:border-navy"
+                    placeholder="500"
+                  />
+                  {giftPayModalErrors.amount && (
+                    <p className="text-[11px] text-rose-600 mt-1">{giftPayModalErrors.amount}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-navy mb-1">
+                    Target Programme <span className="text-rose-500">*</span>
+                  </label>
+                  <select
+                    value={giftPayFormData.programme_slug || "education"}
+                    onChange={(e) => setGiftPayFormData((f) => ({ ...f, programme_slug: e.target.value }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-navy font-semibold focus:outline-hidden focus:border-navy bg-white"
+                  >
+                    {(programsList.length > 0
+                      ? programsList
+                      : [
+                          { slug: "education", title: "Education" },
+                          { slug: "health", title: "Health" },
+                          { slug: "livelihoods", title: "Women's Livelihoods" },
+                          { slug: "environment", title: "Environment" },
+                        ]
+                    ).map((p) => (
+                      <option key={p.slug} value={p.slug}>
+                        {p.title}
+                      </option>
+                    ))}
+                  </select>
+                  {giftPayModalErrors.programme_slug && (
+                    <p className="text-[11px] text-rose-600 mt-1">{giftPayModalErrors.programme_slug}</p>
+                  )}
+                </div>
+              </div>
+
+              {(() => {
+                const selectedSlug = (giftPayFormData.programme_slug || "education").toLowerCase();
+                const selectedProg = programsList.find((p) => p.slug.toLowerCase() === selectedSlug);
+                const placeholders: Record<string, { en: string; hi: string }> = {
+                  education: {
+                    en: "e.g. A complete school kit: uniform, shoes, bag and books",
+                    hi: "जैसे: एक बच्चे की पूरी स्कूल किट: यूनिफॉर्म, जूते, बैग और किताबें",
+                  },
+                  health: {
+                    en: "e.g. Medicines for one diabetic patient for a month",
+                    hi: "जैसे: एक मधुमेह रोगी के लिए एक महीने की दवाइयाँ",
+                  },
+                  livelihoods: {
+                    en: "e.g. A sewing machine for a woman starting her own work",
+                    hi: "जैसे: अपना काम शुरू करने वाली एक महिला के लिए सिलाई मशीन",
+                  },
+                  environment: {
+                    en: "e.g. Planting and caring for 25 saplings for one year",
+                    hi: "जैसे: एक वर्ष तक 25 पौधे लगाने और उनकी देखभाल के लिए",
+                  },
+                };
+                const match = placeholders[selectedSlug] || {
+                  en: `e.g. Direct support for ${selectedProg?.title || "this programme"}`,
+                  hi: `जैसे: ${selectedProg?.title || "इस कार्यक्रम"} के अंतर्गत प्रत्यक्ष सहायता`,
+                };
+                return (
+                  <BilingualTextarea
+                    englishLabel="Impact Description (English)"
+                    hindiLabel="Impact Description (Hindi — optional)"
+                    englishValue={giftPayFormData.covers || ""}
+                    hindiValue={giftPayFormData.covers_hi || ""}
+                    onEnglishChange={(covers) => setGiftPayFormData((f) => ({ ...f, covers }))}
+                    onHindiChange={(covers_hi) => setGiftPayFormData((f) => ({ ...f, covers_hi }))}
+                    englishPlaceholder={match.en}
+                    hindiPlaceholder={match.hi}
+                    englishError={giftPayModalErrors.covers}
+                    required
+                    rows={2}
+                  />
+                );
+              })()}
+
+              <div className="grid grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-navy mb-1">Status</label>
+                  <select
+                    value={giftPayFormData.status || "active"}
+                    onChange={(e) =>
+                      setGiftPayFormData((f) => ({ ...f, status: e.target.value as "active" | "inactive" }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-navy font-semibold bg-white focus:outline-hidden focus:border-navy"
+                  >
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-navy mb-1">Display Order</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={giftPayFormData.sort_order ?? 0}
+                    onChange={(e) => setGiftPayFormData((f) => ({ ...f, sort_order: Number(e.target.value) }))}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-navy focus:outline-hidden focus:border-navy"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsGiftPayModalOpen(false)}
+                  disabled={isSubmittingGiftPay}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingGiftPay}
+                  className="px-5 py-2 rounded-xl bg-navy hover:bg-navy-2 text-white text-xs font-semibold shadow-xs transition cursor-pointer flex items-center gap-1.5"
+                >
+                  {isSubmittingGiftPay && <span className="animate-spin">↻</span>}
+                  <span>{giftPayModalMode === "add" ? "Create Gift Card" : "Save Changes"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete GiftPay Confirmation Modal */}
+      {deletingGiftPay && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-200/90 space-y-4 text-center">
+            <div className="mx-auto w-14 h-14 rounded-2xl bg-rose-50 border border-rose-100 text-rose-600 flex items-center justify-center text-2xl shadow-xs">
+              🗑
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-bold text-slate-900 tracking-tight">
+                Delete GiftPay Card?
+              </h3>
+              <p className="text-xs text-slate-500 leading-relaxed px-2">
+                Are you sure you want to delete the <strong className="text-navy">₹{deletingGiftPay.amount.toLocaleString("en-IN")}</strong> GiftPay card?
+              </p>
+            </div>
+            <div className="pt-2 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setDeletingGiftPay(null)}
+                disabled={isDeletingGiftPay}
+                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteGiftPay}
+                disabled={isDeletingGiftPay}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs hover:shadow transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                {isDeletingGiftPay && <span className="animate-spin">↻</span>}
+                <span>Yes, Delete</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit Testimonial Modal */}
+      {isTestimonialModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !isSubmittingTestimonial) setIsTestimonialModalOpen(false);
+          }}
+        >
+          <div className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200/90 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-lg font-bold text-navy">
+                  {testimonialModalMode === "add" ? "Add New Testimonial" : "Edit Testimonial"}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsTestimonialModalOpen(false)}
+                disabled={isSubmittingTestimonial}
+                className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-400 hover:text-slate-700 flex items-center justify-center text-sm font-bold transition cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+
+            {testimonialModalErrors.form && (
+              <div className="p-3 rounded-xl bg-rose-50 text-rose-800 border border-rose-200 text-xs">
+                {testimonialModalErrors.form}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveTestimonial} className="space-y-4">
+              {/* Author Name EN + HI */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Author Name (English) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={testimonialFormData.name || ""}
+                    onChange={(e) => setTestimonialFormData((f) => ({ ...f, name: e.target.value }))}
+                    onKeyDown={async (e) => {
+                      if (e.key === "Enter" && !testimonialFormData.name_hi?.trim() && testimonialFormData.name?.trim()) {
+                        e.preventDefault();
+                        const hi = await transliterateToHindi(testimonialFormData.name);
+                        if (hi) setTestimonialFormData((f) => (f.name_hi?.trim() ? f : { ...f, name_hi: hi }));
+                      }
+                    }}
+                    onBlur={async () => {
+                      if (!testimonialFormData.name_hi?.trim() && testimonialFormData.name?.trim()) {
+                        const hi = await transliterateToHindi(testimonialFormData.name);
+                        if (hi) setTestimonialFormData((f) => (f.name_hi?.trim() ? f : { ...f, name_hi: hi }));
+                      }
+                    }}
+                    placeholder="e.g. Priya Nair"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-navy"
+                  />
+                  {testimonialModalErrors.name && (
+                    <p className="text-[11px] text-rose-600 mt-1">{testimonialModalErrors.name}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Author Name (Hindi — optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={testimonialFormData.name_hi || ""}
+                    onChange={(e) => setTestimonialFormData((f) => ({ ...f, name_hi: e.target.value }))}
+                    placeholder="e.g. प्रिया नायर"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-navy"
+                  />
+                </div>
+              </div>
+
+              {/* Role / Subtitle EN + HI */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Role / Organisation (English) <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={testimonialFormData.role || ""}
+                    onChange={(e) => setTestimonialFormData((f) => ({ ...f, role: e.target.value }))}
+                    onKeyDown={async (e) => {
+                      if (e.key === "Enter" && !testimonialFormData.role_hi?.trim() && testimonialFormData.role?.trim()) {
+                        e.preventDefault();
+                        const hi = await translateEnglishToHindi(testimonialFormData.role);
+                        if (hi) setTestimonialFormData((f) => (f.role_hi?.trim() ? f : { ...f, role_hi: hi }));
+                      }
+                    }}
+                    onBlur={async () => {
+                      if (!testimonialFormData.role_hi?.trim() && testimonialFormData.role?.trim()) {
+                        const hi = await translateEnglishToHindi(testimonialFormData.role);
+                        if (hi) setTestimonialFormData((f) => (f.role_hi?.trim() ? f : { ...f, role_hi: hi }));
+                      }
+                    }}
+                    placeholder="e.g. Donor since 2021"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-navy"
+                  />
+                  {testimonialModalErrors.role && (
+                    <p className="text-[11px] text-rose-600 mt-1">{testimonialModalErrors.role}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Role / Organisation (Hindi — optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={testimonialFormData.role_hi || ""}
+                    onChange={(e) => setTestimonialFormData((f) => ({ ...f, role_hi: e.target.value }))}
+                    placeholder="e.g. दाता (2021 से)"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-navy"
+                  />
+                </div>
+              </div>
+
+              {/* Quote EN + Auto Hindi */}
+              <BilingualTextarea
+                key={`testimonial-quote-${testimonialFormData.id ?? "new"}`}
+                englishLabel="Testimonial Quote (English)"
+                hindiLabel="Testimonial Quote (Hindi — optional)"
+                required
+                rows={3}
+                englishValue={testimonialFormData.quote || ""}
+                hindiValue={testimonialFormData.quote_hi || ""}
+                onEnglishChange={(quote) => setTestimonialFormData((f) => ({ ...f, quote }))}
+                onHindiChange={(quote_hi) => setTestimonialFormData((f) => ({ ...f, quote_hi }))}
+                englishPlaceholder="e.g. Their utilisation reports were the clearest of any partner we funded that year..."
+                hindiPlaceholder="जैसे: उनकी उपयोगिता रिपोर्ट हमारे द्वारा वित्तपोषित किसी भी भागीदार से सबसे स्पष्ट थी..."
+                englishError={testimonialModalErrors.quote}
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Status
+                  </label>
+                  <select
+                    value={testimonialFormData.status || "active"}
+                    onChange={(e) =>
+                      setTestimonialFormData((f) => ({ ...f, status: e.target.value as "active" | "inactive" }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-navy font-semibold"
+                  >
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Display Order
+                  </label>
+                  <input
+                    type="number"
+                    value={testimonialFormData.sort_order ?? 0}
+                    onChange={(e) => setTestimonialFormData((f) => ({ ...f, sort_order: Number(e.target.value) }))}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-900 bg-white focus:outline-hidden focus:border-navy"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setIsTestimonialModalOpen(false)}
+                  disabled={isSubmittingTestimonial}
+                  className="px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingTestimonial}
+                  className="px-5 py-2 rounded-xl bg-navy hover:bg-navy-2 text-white text-xs font-semibold shadow-xs transition cursor-pointer flex items-center gap-2 disabled:opacity-60"
+                >
+                  {isSubmittingTestimonial && <span className="animate-spin">↻</span>}
+                  <span>{testimonialModalMode === "add" ? "Create Testimonial" : "Save Changes"}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Testimonial Confirmation Modal */}
+      {deletingTestimonial && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 shadow-2xl border border-slate-200/90 space-y-4 text-center">
+            <div className="mx-auto w-14 h-14 rounded-2xl bg-rose-50 border border-rose-100 text-rose-600 flex items-center justify-center text-2xl shadow-xs">
+              🗑
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-lg font-bold text-slate-900 tracking-tight">
+                Delete Testimonial?
+              </h3>
+              <p className="text-xs text-slate-500 leading-relaxed px-2">
+                Are you sure you want to delete the testimonial by <strong className="text-navy">{deletingTestimonial.name}</strong>?
+              </p>
+            </div>
+            <div className="pt-2 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setDeletingTestimonial(null)}
+                disabled={isDeletingTestimonial}
+                className="flex-1 py-2.5 px-4 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 text-xs font-semibold transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteTestimonial}
+                disabled={isDeletingTestimonial}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs hover:shadow transition cursor-pointer flex items-center justify-center gap-1.5"
+              >
+                {isDeletingTestimonial && <span className="animate-spin">↻</span>}
                 <span>Yes, Delete</span>
               </button>
             </div>
@@ -3153,9 +4578,7 @@ export default function AdminDashboard({
 
             {/* Glowing Icon Medallion */}
             <div className="mx-auto w-14 h-14 rounded-2xl bg-rose-50 border border-rose-100 text-rose-600 flex items-center justify-center shadow-xs">
-              <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
-              </svg>
+              <AdminIcon name="signOut" className="w-7 h-7" />
             </div>
 
             {/* Title & Description */}

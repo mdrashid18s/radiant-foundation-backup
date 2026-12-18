@@ -6,13 +6,32 @@
  * - Robust error handling, typed request/response contracts, and token abstraction
  */
 
-export interface ApiResponse<T = any> {
+export interface AdminUser {
+  id?: number;
+  name: string;
+  email: string;
+  phone?: string | null;
+  address?: string | null;
+  designation?: string | null;
+  bio?: string | null;
+  role: string;
+  last_login_at?: string | null;
+  created_at?: string | null;
+}
+
+export interface ApiResponse<T = unknown> {
   success: boolean;
   message?: string;
   data?: T;
-  user?: any;
+  user?: AdminUser;
   token?: string;
-  summary?: any;
+  summary?: {
+    checked_count: number;
+    confirmed_count: number;
+    failed_count: number;
+    still_pending_count: number;
+    total_confirmed_amount: number;
+  };
   status_changed?: boolean;
   dev_otp?: string;
   errors?: Record<string, string | string[]>;
@@ -22,7 +41,13 @@ export interface ApiResponse<T = any> {
     total: number;
     per_page: number;
   };
-  meta?: any;
+  meta?: { counts?: Record<string, number> };
+}
+
+/** A solved picture captcha. The public form endpoints refuse a request without one. */
+export interface CaptchaAnswer {
+  captcha_token: string;
+  captcha_answer: string;
 }
 
 export interface EnquiryItem {
@@ -122,7 +147,7 @@ export class ApiClient {
     });
   }
 
-  public async request<T = any>(endpoint: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
+  public async request<T = unknown>(endpoint: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
     const url = `${this.baseUrl}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
     const token = this.tokenProvider();
 
@@ -154,10 +179,11 @@ export class ApiClient {
       }
 
       return data as ApiResponse<T>;
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const msg = error instanceof Error ? error.message : 'Network connection error. Please verify the API server is active.';
       return {
         success: false,
-        message: error.message || 'Network connection error. Please verify the API server is active.',
+        message: msg,
       };
     }
   }
@@ -175,7 +201,7 @@ export class EnquiryService {
    */
   public async handle(params: {
     action: 'submit' | 'list' | 'get' | 'update_status';
-    payload?: {
+    payload?: Partial<CaptchaAnswer> & {
       type: string;
       name: string;
       email: string;
@@ -229,7 +255,7 @@ export class EnquiryService {
         });
 
       default:
-        throw new Error(`Unsupported action: ${(params as any).action}`);
+        throw new Error(`Unsupported action: ${(params as { action: string }).action}`);
     }
   }
 }
@@ -245,8 +271,8 @@ export class DonationService {
    * through a single parameterized signature.
    */
   public async handle(params: {
-    action: 'pledge' | 'list' | 'totals' | 'verify' | 'razorpay_order' | 'razorpay_verify' | 'payment_failed' | 'sync_razorpay' | 'sync_single';
-    payload?: {
+    action: 'pledge' | 'list' | 'totals' | 'verify' | 'cashfree_order' | 'cashfree_verify' | 'sync_cashfree' | 'razorpay_order' | 'razorpay_verify' | 'payment_failed' | 'sync_razorpay' | 'sync_single';
+    payload?: Partial<CaptchaAnswer> & {
       reference?: string;
       amount: number;
       designation: string;
@@ -272,6 +298,10 @@ export class DonationService {
       transaction_id?: string;
       admin_notes?: string;
     };
+    cashfreeData?: {
+      reference?: string;
+      order_id?: string;
+    };
     razorpayData?: {
       reference: string;
       razorpay_payment_id: string;
@@ -295,6 +325,24 @@ export class DonationService {
         return this.client.request('/donations', {
           method: 'POST',
           body: JSON.stringify(params.payload),
+        });
+
+      case 'cashfree_order':
+        return this.client.request('/donations/cashfree-order', {
+          method: 'POST',
+          body: JSON.stringify(params.payload),
+        });
+
+      case 'cashfree_verify':
+        return this.client.request('/donations/cashfree-verify', {
+          method: 'POST',
+          body: JSON.stringify(params.cashfreeData),
+        });
+
+      case 'sync_cashfree':
+        return this.client.request('/donations/sync-cashfree', {
+          method: 'POST',
+          body: JSON.stringify(params.syncData ?? {}),
         });
 
       case 'razorpay_order':
@@ -351,7 +399,7 @@ export class DonationService {
         });
 
       default:
-        throw new Error(`Unsupported action: ${(params as any).action}`);
+        throw new Error(`Unsupported action: ${(params as { action: string }).action}`);
     }
   }
 }
@@ -363,9 +411,22 @@ export class AuthService {
   constructor(private client: ApiClient) {}
 
   public async handle(params: {
-    action: 'login' | 'logout' | 'me' | 'forgot_password' | 'reset_password';
+    action: 'login' | 'logout' | 'me' | 'update_profile' | 'change_password' | 'forgot_password' | 'reset_password';
     credentials?: { email: string; password: string };
-    forgotEmail?: string;
+    profilePayload?: {
+      name: string;
+      email: string;
+      phone?: string;
+      address?: string;
+      designation?: string;
+      bio?: string;
+    };
+    passwordPayload?: {
+      current_password: string;
+      new_password: string;
+      new_password_confirmation: string;
+    };
+    forgotPayload?: { email: string };
     resetPayload?: { email: string; otp: string; password: string };
   }): Promise<ApiResponse> {
     switch (params.action) {
@@ -385,10 +446,22 @@ export class AuthService {
           method: 'GET',
         });
 
+      case 'update_profile':
+        return this.client.request('/auth/profile', {
+          method: 'PUT',
+          body: JSON.stringify(params.profilePayload),
+        });
+
+      case 'change_password':
+        return this.client.request('/auth/change-password', {
+          method: 'POST',
+          body: JSON.stringify(params.passwordPayload),
+        });
+
       case 'forgot_password':
         return this.client.request('/auth/forgot-password', {
           method: 'POST',
-          body: JSON.stringify({ email: params.forgotEmail }),
+          body: JSON.stringify(params.forgotPayload),
         });
 
       case 'reset_password':
@@ -398,7 +471,7 @@ export class AuthService {
         });
 
       default:
-        throw new Error(`Unsupported action: ${(params as any).action}`);
+        throw new Error(`Unsupported action: ${(params as { action: string }).action}`);
     }
   }
 }
@@ -417,7 +490,7 @@ export class DashboardService {
         });
 
       default:
-        throw new Error(`Unsupported action: ${(params as any).action}`);
+        throw new Error(`Unsupported action: ${(params as { action: string }).action}`);
     }
   }
 }
@@ -495,7 +568,7 @@ export interface ActivityLogItem {
   event_category: string;
   event_action: string;
   event_label: string | null;
-  event_data: Record<string, any> | null;
+  event_data: Record<string, unknown> | null;
   step_number: number | null;
   status: 'success' | 'failed' | 'dropped_off' | 'warning' | 'info';
   error_message: string | null;
@@ -614,36 +687,189 @@ export class ProgramService {
       search?: string;
     };
     status?: 'active' | 'inactive';
-  }): Promise<ApiResponse<any>> {
+  }): Promise<ApiResponse<ProgramItem[] | ProgramItem>> {
     switch (params.action) {
       case 'list': {
         const query = new URLSearchParams();
         if (params.filters?.status) query.set('status', params.filters.status);
         if (params.filters?.search) query.set('search', params.filters.search);
-        return this.client.request(`/programs?${query.toString()}`, { method: 'GET' });
+        return this.client.request(`/admin/programs?${query.toString()}`, { method: 'GET' });
       }
       case 'get':
         return this.client.request(`/programs/${params.identifier || params.id}`, { method: 'GET' });
       case 'create':
-        return this.client.request('/programs', {
+        return this.client.request('/admin/programs', {
           method: 'POST',
           body: JSON.stringify(params.payload),
         });
       case 'update':
-        return this.client.request(`/programs/${params.id}`, {
+        return this.client.request(`/admin/programs/${params.id}`, {
           method: 'PUT',
           body: JSON.stringify(params.payload),
         });
       case 'update_status':
-        return this.client.request(`/programs/${params.id}/status`, {
+        return this.client.request(`/admin/programs/${params.id}/status`, {
           method: 'PATCH',
           body: JSON.stringify({ status: params.status }),
         });
       case 'delete':
-        return this.client.request(`/programs/${params.id}`, {
+        return this.client.request(`/admin/programs/${params.id}`, {
           method: 'DELETE',
         });
     }
+  }
+}
+
+export interface GiftPayItem {
+  id: number;
+  amount: number;
+  covers: string;
+  covers_hi?: string | null;
+  programme_slug: string;
+  status: 'active' | 'inactive';
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export class GiftPayService {
+  constructor(private client: ApiClient) {}
+
+  public async handle(params: {
+    action: 'list' | 'create' | 'update' | 'update_status' | 'delete';
+    id?: number;
+    payload?: Partial<GiftPayItem>;
+    filters?: {
+      status?: string;
+      search?: string;
+    };
+    status?: 'active' | 'inactive';
+  }): Promise<ApiResponse<GiftPayItem[] | GiftPayItem>> {
+    switch (params.action) {
+      case 'list': {
+        const query = new URLSearchParams();
+        if (params.filters?.status) query.set('status', params.filters.status);
+        if (params.filters?.search) query.set('search', params.filters.search);
+        return this.client.request(`/admin/gift-pays?${query.toString()}`, { method: 'GET' });
+      }
+      case 'create':
+        return this.client.request('/admin/gift-pays', {
+          method: 'POST',
+          body: JSON.stringify(params.payload),
+        });
+      case 'update':
+        return this.client.request(`/admin/gift-pays/${params.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(params.payload),
+        });
+      case 'update_status':
+        return this.client.request(`/admin/gift-pays/${params.id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: params.status }),
+        });
+      case 'delete':
+        return this.client.request(`/admin/gift-pays/${params.id}`, {
+          method: 'DELETE',
+        });
+    }
+  }
+}
+
+export interface TrusteeSettingItem {
+  name: string;
+  name_hi?: string;
+  role: string;
+  role_hi?: string;
+}
+
+export interface SiteSettingsData {
+  org_name: string;
+  org_subtitle: string;
+  legal_form: string;
+  address: string;
+  phone: string;
+  email: string;
+  pan: string;
+  registration_no: string;
+  section_12a: string;
+  section_80g: string;
+  darpan: string;
+  csr1: string;
+  bank_branch: string;
+  authorized_signatory: string;
+  signatory_title: string;
+  trustees: TrusteeSettingItem[];
+}
+
+export interface TestimonialItem {
+  id: number;
+  name: string;
+  name_hi?: string | null;
+  role: string;
+  role_hi?: string | null;
+  quote: string;
+  quote_hi?: string | null;
+  status: 'active' | 'inactive';
+  sort_order: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export class TestimonialService {
+  constructor(private client: ApiClient) {}
+
+  public async handle(params: {
+    action: 'list' | 'create' | 'update' | 'update_status' | 'delete';
+    id?: number;
+    payload?: Partial<TestimonialItem>;
+    filters?: {
+      status?: string;
+      search?: string;
+    };
+    status?: 'active' | 'inactive';
+  }): Promise<ApiResponse<TestimonialItem[] | TestimonialItem>> {
+    switch (params.action) {
+      case 'list': {
+        const query = new URLSearchParams();
+        if (params.filters?.status) query.set('status', params.filters.status);
+        if (params.filters?.search) query.set('search', params.filters.search);
+        return this.client.request(`/admin/testimonials?${query.toString()}`, { method: 'GET' });
+      }
+      case 'create':
+        return this.client.request('/admin/testimonials', {
+          method: 'POST',
+          body: JSON.stringify(params.payload),
+        });
+      case 'update':
+        return this.client.request(`/admin/testimonials/${params.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(params.payload),
+        });
+      case 'update_status':
+        return this.client.request(`/admin/testimonials/${params.id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: params.status }),
+        });
+      case 'delete':
+        return this.client.request(`/admin/testimonials/${params.id}`, {
+          method: 'DELETE',
+        });
+    }
+  }
+}
+
+export class SiteSettingService {
+  constructor(private client: ApiClient) {}
+
+  public async get(): Promise<ApiResponse<SiteSettingsData>> {
+    return this.client.request('/admin/site-settings', { method: 'GET' });
+  }
+
+  public async update(payload: Partial<SiteSettingsData>): Promise<ApiResponse<SiteSettingsData>> {
+    return this.client.request('/admin/site-settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
   }
 }
 
@@ -659,6 +885,9 @@ export class NgoPlatform {
   public donors: DonorService;
   public activity: ActivityService;
   public programs: ProgramService;
+  public giftPays: GiftPayService;
+  public testimonials: TestimonialService;
+  public siteSettings: SiteSettingService;
 
   constructor(options?: { baseUrl?: string; tokenProvider?: () => string | null }) {
     this.client = new ApiClient(options);
@@ -669,6 +898,14 @@ export class NgoPlatform {
     this.donors = new DonorService(this.client);
     this.activity = new ActivityService(this.client);
     this.programs = new ProgramService(this.client);
+    this.giftPays = new GiftPayService(this.client);
+    this.testimonials = new TestimonialService(this.client);
+    this.siteSettings = new SiteSettingService(this.client);
+  }
+
+  /** A new captcha picture. Each one can be answered once. */
+  public captcha(): Promise<ApiResponse<{ token: string; image: string }>> {
+    return this.client.request('/captcha');
   }
 }
 
