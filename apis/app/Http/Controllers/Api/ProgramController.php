@@ -20,23 +20,21 @@ class ProgramController extends Controller
     public function index(Request $request): JsonResponse
     {
         $query = Program::query();
+        $isAdmin = $request->user() instanceof \App\Models\User;
 
-        // Status filtering: 'all', 'active', 'inactive'
+        // Status filtering: non-admin callers can only read active programmes
         $status = $request->query('status');
-        if ($status && in_array(strtolower($status), ['active', 'inactive'])) {
-            $query->where('status', strtolower($status));
-        } elseif ($status === 'all') {
-            // Include both active and inactive
-        } else {
-            // Default: active only for public/safety unless authenticated and specified all
-            if (!$request->user() && !$request->has('include_inactive')) {
-                $query->active();
+        if ($isAdmin) {
+            if ($status && in_array(strtolower($status), ['active', 'inactive'], true)) {
+                $query->where('status', strtolower($status));
             }
+        } else {
+            $query->active();
         }
 
-        // Search filtering by title, summary, tagline, slug
+        // Search filtering by title, summary, tagline, slug (escape SQL LIKE wildcards)
         if ($request->filled('search')) {
-            $search = trim($request->query('search'));
+            $search = addcslashes(trim((string) $request->query('search')), '%_\\');
             $query->where(function ($q) use ($search) {
                 $q->where('title', 'LIKE', "%{$search}%")
                   ->orWhere('tagline', 'LIKE', "%{$search}%")
@@ -57,13 +55,13 @@ class ProgramController extends Controller
     /**
      * Fetch a single programme by ID or Slug.
      */
-    public function show($identifier): JsonResponse
+    public function show(Request $request, $identifier): JsonResponse
     {
-        $program = is_numeric($identifier)
-            ? Program::find($identifier)
-            : Program::where('slug', $identifier)->first();
+        $program = ctype_digit((string) $identifier)
+            ? Program::find((int) $identifier)
+            : Program::where('slug', Str::slug((string) $identifier))->first();
 
-        if (!$program) {
+        if (!$program || ($program->status !== 'active' && !($request->user() instanceof \App\Models\User))) {
             return response()->json([
                 'success' => false,
                 'message' => 'Programme not found.',
@@ -81,6 +79,10 @@ class ProgramController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        if ($request->filled('slug') && is_string($request->input('slug'))) {
+            $request->merge(['slug' => Str::slug($request->input('slug'))]);
+        }
+
         $validator = Validator::make($request->all(), [
             'title' => 'required|string|max:255',
             'slug' => 'nullable|string|max:100|unique:programms,slug',
@@ -89,7 +91,7 @@ class ProgramController extends Controller
             'problem' => 'nullable|string',
             'where_location' => 'nullable|string|max:255',
             'since_year' => 'nullable|string|max:50',
-            'image' => 'nullable|string|max:500',
+            'image' => ['nullable', 'string', 'max:500', 'regex:/^(\/|https?:\/\/)/i'],
             'image_alt' => 'nullable|string|max:255',
             'approach' => 'nullable',
             'gallery' => 'nullable',
@@ -126,9 +128,13 @@ class ProgramController extends Controller
         foreach (['approach', 'gallery', 'facts', 'gift_examples', 'story'] as $field) {
             if (isset($data[$field]) && is_string($data[$field])) {
                 $decoded = json_decode($data[$field], true);
-                if (json_last_error() === JSON_ERROR_NONE) {
-                    $data[$field] = $decoded;
+                if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded)) {
+                    return response()->json([
+                        'success' => false,
+                        'errors' => [$field => ["Invalid JSON structure for {$field}."]],
+                    ], 422);
                 }
+                $data[$field] = $decoded;
             }
         }
 
@@ -165,6 +171,10 @@ class ProgramController extends Controller
             ], 404);
         }
 
+        if ($request->filled('slug') && is_string($request->input('slug'))) {
+            $request->merge(['slug' => Str::slug($request->input('slug'))]);
+        }
+
         $validator = Validator::make($request->all(), [
             'title' => 'sometimes|required|string|max:255',
             'slug' => 'sometimes|required|string|max:100|unique:programms,slug,' . $id,
@@ -173,7 +183,7 @@ class ProgramController extends Controller
             'problem' => 'nullable|string',
             'where_location' => 'nullable|string|max:255',
             'since_year' => 'nullable|string|max:50',
-            'image' => 'nullable|string|max:500',
+            'image' => ['nullable', 'string', 'max:500', 'regex:/^(\/|https?:\/\/)/i'],
             'image_alt' => 'nullable|string|max:255',
             'approach' => 'nullable',
             'gallery' => 'nullable',
@@ -201,9 +211,13 @@ class ProgramController extends Controller
         foreach (['approach', 'gallery', 'facts', 'gift_examples', 'story'] as $field) {
             if (isset($data[$field]) && is_string($data[$field])) {
                 $decoded = json_decode($data[$field], true);
-                if (json_last_error() === JSON_ERROR_NONE) {
-                    $data[$field] = $decoded;
+                if (json_last_error() !== JSON_ERROR_NONE || !is_array($decoded)) {
+                    return response()->json([
+                        'success' => false,
+                        'errors' => [$field => ["Invalid JSON structure for {$field}."]],
+                    ], 422);
                 }
+                $data[$field] = $decoded;
             }
         }
 

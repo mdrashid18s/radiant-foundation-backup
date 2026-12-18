@@ -22,7 +22,7 @@ return new class extends Migration
                 $table->string('pan', 20)->nullable();
                 $table->string('pan_masked', 20)->nullable();
                 $table->text('address')->nullable();
-                $table->string('otp_code', 10)->nullable();
+                $table->string('otp_code', 255)->nullable();
                 $table->timestamp('otp_expires_at')->nullable();
                 $table->timestamp('welcome_email_sent_at')->nullable();
                 $table->timestamp('last_login_at')->nullable();

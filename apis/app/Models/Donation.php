@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Casts\AesEncryptedCast;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -49,6 +50,7 @@ class Donation extends Model
     {
         return [
             'amount' => 'decimal:2',
+            'donor_address' => AesEncryptedCast::class,
             'wants_80g' => 'boolean',
             'is_indian_citizen' => 'boolean',
             'consent_updates' => 'boolean',
@@ -73,6 +75,15 @@ class Donation extends Model
     public function verifier(): BelongsTo
     {
         return $this->belongsTo(User::class, 'verified_by');
+    }
+
+    /**
+     * The receipt number this donation has, or the one it gets when it is verified, e.g. RCPT-2026-00029.
+     */
+    public function receiptNumber(): string
+    {
+        return $this->receipt_number
+            ?: 'RCPT-' . date('Y') . '-' . str_pad((string) $this->id, 5, '0', STR_PAD_LEFT);
     }
 
     // Accessors for backward compatibility and clean JSON serialization
@@ -139,7 +150,7 @@ class Donation extends Model
     public function scopeSearch($query, ?string $term)
     {
         if ($term) {
-            $cleaned = trim($term);
+            $cleaned = addcslashes(trim($term), '%_\\');
             return $query->where(function ($q) use ($cleaned) {
                 $q->where('reference', 'like', "%{$cleaned}%")
                   ->orWhere('receipt_number', 'like', "%{$cleaned}%")

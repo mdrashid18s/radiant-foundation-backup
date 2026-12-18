@@ -230,7 +230,7 @@ CREATE TABLE `donors` (
   `pan` varchar(20) DEFAULT NULL,
   `pan_masked` varchar(20) DEFAULT NULL,
   `address` text DEFAULT NULL,
-  `otp_code` varchar(10) DEFAULT NULL,
+  `otp_code` varchar(255) DEFAULT NULL,
   `otp_expires_at` timestamp NULL DEFAULT NULL,
   `welcome_email_sent_at` timestamp NULL DEFAULT NULL,
   `last_login_at` timestamp NULL DEFAULT NULL,

@@ -22,7 +22,7 @@
             </tr>
             <tr style="border-bottom: 1px solid #e4e2dc;">
                 <td style="padding: 8px 0; color: #6c757d;">Contact Number:</td>
-                <td style="padding: 8px 0; color: #0b1b3a; text-align: right;">{{ $enquiry->phone ?? 'Not provided' }}</td>
+                <td style="padding: 8px 0; color: #0b1b3a; text-align: right;">{{ \App\Support\PersonRules::displayMobile($enquiry->phone) ?? 'Not provided' }}</td>
             </tr>
             <tr>
                 <td colspan="2" style="padding: 12px 0 4px 0; color: #6c757d; font-weight: bold;">Message:</td>
@@ -36,7 +36,7 @@
     </div>
 
     <div style="text-align: center; margin-top: 20px;">
-        <a href="http://localhost:3001" class="btn" style="background: #0b1b3a; color: white;">
+        <a href="{{ config('ngo.admin_url') }}" class="btn" style="background: #0b1b3a; color: white;">
             Open Admin Dashboard
         </a>
     </div>

@@ -56,7 +56,7 @@
     </p>
     @endif
 
-    <p style="font-size: 14px; margin-top: 24px;">If you have any questions or require an audited receipt PDF, reply directly to this email or call us at <strong>+91 98100 00000</strong>.</p>
+    <p style="font-size: 14px; margin-top: 24px;">If you have any questions or require an audited receipt PDF, reply directly to this email or call us at <strong>{{ config('ngo.phone') }}</strong>.</p>
 
     <p style="margin-top: 24px; font-size: 14px;">
         With gratitude,<br>

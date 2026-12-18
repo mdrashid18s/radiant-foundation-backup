@@ -15,26 +15,30 @@ class MailService
      */
     public static function sendDonationEmails(Donation $donation): void
     {
-        $adminEmail = config('mail.admin_email', env('ADMIN_EMAIL', 'mrrashidsaikh0365@gmail.com'));
+        $adminEmail = config('ngo.admin_email');
 
         // 1. Send receipt confirmation to Donor
-        try {
-            Mail::send('emails.donation_donor', ['donation' => $donation], function ($message) use ($donation) {
-                $message->to($donation->donor_email, $donation->donor_name)
-                    ->subject("Official Donation Receipt [{$donation->reference}] — Radiant India Foundation");
-            });
-        } catch (\Throwable $e) {
-            Log::error("Failed to send donation receipt email to donor: " . $e->getMessage());
+        if (!empty($donation->donor_email)) {
+            try {
+                Mail::send('emails.donation_donor', ['donation' => $donation], function ($message) use ($donation) {
+                    $message->to($donation->donor_email, $donation->donor_name)
+                        ->subject("Official Donation Receipt [{$donation->reference}] — Radiant India Foundation");
+                });
+            } catch (\Throwable $e) {
+                Log::error("Failed to send donation receipt email to donor: " . $e->getMessage());
+            }
         }
 
         // 2. Send instant executive alert to Admin
-        try {
-            Mail::send('emails.donation_admin', ['donation' => $donation], function ($message) use ($adminEmail, $donation) {
-                $message->to($adminEmail, 'Foundation Executive')
-                    ->subject("Real-Time Donation Alert [₹" . number_format($donation->amount) . "] — {$donation->donor_name}");
-            });
-        } catch (\Throwable $e) {
-            Log::error("Failed to send donation alert email to admin: " . $e->getMessage());
+        if (!empty($adminEmail)) {
+            try {
+                Mail::send('emails.donation_admin', ['donation' => $donation], function ($message) use ($adminEmail, $donation) {
+                    $message->to($adminEmail, 'Foundation Executive')
+                        ->subject("Real-Time Donation Alert [₹" . number_format($donation->amount) . "] — {$donation->donor_name}");
+                });
+            } catch (\Throwable $e) {
+                Log::error("Failed to send donation alert email to admin: " . $e->getMessage());
+            }
         }
 
         AuditLog::record(null, 'DONATION_EMAILS_DISPATCHED', 'donations', $donation->id, [
@@ -71,7 +75,10 @@ class MailService
      */
     public static function sendEnquiryNotification(Enquiry $enquiry): void
     {
-        $adminEmail = config('mail.admin_email', env('ADMIN_EMAIL', 'mrrashidsaikh0365@gmail.com'));
+        $adminEmail = config('ngo.admin_email');
+        if (empty($adminEmail)) {
+            return;
+        }
 
         try {
             Mail::send('emails.enquiry_notification', ['enquiry' => $enquiry], function ($message) use ($adminEmail, $enquiry) {
@@ -88,7 +95,7 @@ class MailService
      */
     public static function sendDonorWelcomeMail(\App\Models\Donor $donor): bool
     {
-        $loginUrl = env('FRONTEND_URL', 'http://localhost:3000/ngo') . '/profile/';
+        $loginUrl = config('ngo.website') . '/profile/';
 
         try {
             Mail::send('emails.donor_welcome', [

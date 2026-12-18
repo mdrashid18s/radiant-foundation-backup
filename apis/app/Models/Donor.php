@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Casts\AesEncryptedCast;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Laravel\Sanctum\HasApiTokens;
@@ -28,11 +29,14 @@ class Donor extends Model
 
     protected $hidden = [
         'otp_code',
+        'pan',
     ];
 
     protected function casts(): array
     {
         return [
+            'pan' => AesEncryptedCast::class,
+            'address' => AesEncryptedCast::class,
             'otp_expires_at' => 'datetime',
             'welcome_email_sent_at' => 'datetime',
             'last_login_at' => 'datetime',

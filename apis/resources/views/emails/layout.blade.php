@@ -118,7 +118,7 @@
                     if (isset($message) && is_object($message) && method_exists($message, 'embed') && file_exists($logoPath)) {
                         $logoSrc = $message->embed($logoPath);
                     } else {
-                        $logoSrc = env('FRONTEND_URL', 'https://areezsoftware.com/ngo') . '/images/logo.png';
+                        $logoSrc = config('ngo.website') . '/images/logo.png';
                     }
                 @endphp
                 <table role="presentation" border="0" cellpadding="0" cellspacing="0" style="margin: 0 auto 16px auto;">
@@ -138,13 +138,13 @@
             </div>
 
             <div class="footer">
-                <p><strong>Radiant India Foundation Charitable Trust</strong></p>
-                <p>Near Collectorate, Laheriasarai, Darbhanga, Bihar 846001</p>
-                <p>Reg: IV-1402/2014 &bull; Darpan: BR/2014/0000000 &bull; Section 12A Certified</p>
+                <p><strong>{{ config('ngo.legal_name') }}</strong></p>
+                <p>{{ config('ngo.address') }}</p>
+                <p>{{ config('ngo.registration_summary') }}</p>
                 <p>Official computer-generated receipt issued for every contribution.</p>
                 <p style="margin-top: 10px;">
-                    <a href="mailto:hello@radiantfoundation.org">hello@radiantfoundation.org</a> | 
-                    <a href="https://areezsoftware.com/ngo/">Official Website</a>
+                    <a href="mailto:{{ config('ngo.email') }}">{{ config('ngo.email') }}</a> | 
+                    <a href="{{ config('ngo.website') }}">Official Website</a>
                 </p>
             </div>
         </div>

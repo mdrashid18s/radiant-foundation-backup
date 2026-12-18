@@ -7,7 +7,6 @@ use App\Models\ActivityLog;
 use App\Models\Donor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
 class ActivityLogController extends Controller
@@ -25,39 +24,49 @@ class ActivityLogController extends Controller
             }
         }
 
-        // Handle both single event and batch of events
+        // Handle both single event and batch of events (capped to prevent abuse)
         $events = isset($payload['events']) && is_array($payload['events'])
-            ? $payload['events']
+            ? array_slice($payload['events'], 0, 25)
             : [$payload];
 
         $loggedCount = 0;
         $ip = $request->ip();
-        $userAgent = $request->userAgent();
+        $userAgent = substr((string) ($request->userAgent() ?? ''), 0, 500);
+        $allowedStatuses = ['success', 'failed', 'dropped_off', 'warning', 'info'];
 
         foreach ($events as $event) {
-            if (empty($event['event_action']) || empty($event['page_url'])) {
+            if (!is_array($event) || empty($event['event_action']) || empty($event['page_url']) || !is_string($event['event_action']) || !is_string($event['page_url'])) {
                 continue;
             }
 
-            $sessionId = $event['session_id'] ?? $request->header('X-Session-ID') ?? 'anon_' . bin2hex(random_bytes(8));
-            
-            // Extract email, name, phone from event or event_data
-            $email = !empty($event['email']) 
-                ? strtolower(trim($event['email'])) 
-                : (!empty($event['event_data']['email']) ? strtolower(trim($event['event_data']['email'])) : null);
-            
-            $name = !empty($event['name']) 
-                ? trim($event['name']) 
-                : (!empty($event['event_data']['name']) ? trim($event['event_data']['name']) : null);
+            $rawSession = is_string($event['session_id'] ?? null)
+                ? $event['session_id']
+                : ($request->header('X-Session-ID') ?? 'anon_' . bin2hex(random_bytes(8)));
+            $sessionId = substr($rawSession, 0, 100);
 
-            $phone = !empty($event['phone']) 
-                ? trim($event['phone']) 
-                : (!empty($event['event_data']['phone']) ? trim($event['event_data']['phone']) : null);
+            $rawEmail = is_string($event['email'] ?? null)
+                ? $event['email']
+                : (is_string($event['event_data']['email'] ?? null) ? $event['event_data']['email'] : null);
+            $email = $rawEmail ? strtolower(trim($rawEmail)) : null;
 
-            $donorId = $event['donor_id'] ?? null;
+            $rawName = is_string($event['name'] ?? null)
+                ? $event['name']
+                : (is_string($event['event_data']['name'] ?? null) ? $event['event_data']['name'] : null);
+            $name = $rawName ? strip_tags(trim($rawName)) : null;
+
+            $rawPhone = is_string($event['phone'] ?? null)
+                ? $event['phone']
+                : (is_string($event['event_data']['phone'] ?? null) ? $event['event_data']['phone'] : null);
+            $phone = $rawPhone ? strip_tags(trim($rawPhone)) : null;
+
+            // Validate donor_id against donors table so forged/stale IDs never trigger a FK violation
+            $donorId = null;
+            if (!empty($event['donor_id']) && is_numeric($event['donor_id'])) {
+                $donorId = Donor::whereKey((int) $event['donor_id'])->value('id');
+            }
 
             if (!$donorId && $email) {
-                $donor = Donor::where(DB::raw('LOWER(TRIM(email))'), $email)->first();
+                $donor = Donor::where('email', $email)->first();
                 if ($donor) {
                     $donorId = $donor->id;
                     if (empty($name)) {
@@ -69,26 +78,34 @@ class ActivityLogController extends Controller
                 }
             }
 
+            $rawStatus = is_string($event['status'] ?? null) ? $event['status'] : 'info';
+            $status = in_array($rawStatus, $allowedStatuses, true) ? $rawStatus : 'info';
+            $stepNumber = isset($event['step_number']) && is_numeric($event['step_number']) ? (int) $event['step_number'] : null;
+            $eventData = isset($event['event_data']) && is_array($event['event_data']) ? $event['event_data'] : null;
+            $rawUserType = is_string($event['user_type'] ?? null)
+                ? $event['user_type']
+                : ($donorId ? 'donor' : ($email ? 'identified_guest' : 'guest'));
+
             ActivityLog::create([
-                'session_id' => substr($sessionId, 0, 100),
-                'user_type' => $event['user_type'] ?? ($donorId ? 'donor' : ($email ? 'identified_guest' : 'guest')),
+                'session_id' => $sessionId,
+                'user_type' => substr($rawUserType, 0, 50),
                 'donor_id' => $donorId,
                 'email' => $email ? substr($email, 0, 150) : null,
                 'name' => $name ? substr($name, 0, 150) : null,
                 'phone' => $phone ? substr($phone, 0, 50) : null,
                 'page_url' => substr($event['page_url'], 0, 500),
-                'page_title' => !empty($event['page_title']) ? substr($event['page_title'], 0, 255) : null,
-                'referrer' => !empty($event['referrer']) ? substr($event['referrer'], 0, 500) : null,
-                'event_category' => $event['event_category'] ?? 'interaction',
-                'event_action' => $event['event_action'],
-                'event_label' => !empty($event['event_label']) ? substr($event['event_label'], 0, 255) : null,
-                'event_data' => $event['event_data'] ?? null,
-                'step_number' => $event['step_number'] ?? null,
-                'status' => $event['status'] ?? 'info',
-                'error_message' => $event['error_message'] ?? null,
+                'page_title' => !empty($event['page_title']) && is_string($event['page_title']) ? substr($event['page_title'], 0, 255) : null,
+                'referrer' => !empty($event['referrer']) && is_string($event['referrer']) ? substr($event['referrer'], 0, 500) : null,
+                'event_category' => substr(is_string($event['event_category'] ?? null) ? $event['event_category'] : 'interaction', 0, 100),
+                'event_action' => substr($event['event_action'], 0, 100),
+                'event_label' => !empty($event['event_label']) && is_string($event['event_label']) ? substr($event['event_label'], 0, 255) : null,
+                'event_data' => $eventData,
+                'step_number' => $stepNumber,
+                'status' => $status,
+                'error_message' => !empty($event['error_message']) && is_string($event['error_message']) ? substr($event['error_message'], 0, 2000) : null,
                 'ip_address' => $ip,
                 'user_agent' => $userAgent,
-                'device_type' => $event['device_type'] ?? $this->detectDevice($userAgent),
+                'device_type' => substr(is_string($event['device_type'] ?? null) ? $event['device_type'] : $this->detectDevice($userAgent), 0, 50),
             ]);
 
             $loggedCount++;
@@ -113,7 +130,7 @@ class ActivityLogController extends Controller
         }
 
         if ($request->filled('email')) {
-            $email = trim($request->input('email'));
+            $email = addcslashes(trim((string) $request->input('email')), '%_\\');
             $query->where(function ($q) use ($email) {
                 $q->where('email', 'like', "%{$email}%")
                     ->orWhere('event_data->email', 'like', "%{$email}%")
@@ -136,7 +153,7 @@ class ActivityLogController extends Controller
         }
 
         if ($request->filled('search')) {
-            $search = trim($request->input('search'));
+            $search = addcslashes(trim((string) $request->input('search')), '%_\\');
             $query->where(function ($q) use ($search) {
                 $q->where('email', 'like', "%{$search}%")
                     ->orWhere('name', 'like', "%{$search}%")
@@ -152,12 +169,17 @@ class ActivityLogController extends Controller
             });
         }
 
-        if ($request->filled('date_from')) {
-            $query->whereDate('created_at', '>=', $request->input('date_from'));
+        $validatedDates = Validator::make($request->only(['date_from', 'date_to']), [
+            'date_from' => 'nullable|date_format:Y-m-d',
+            'date_to' => 'nullable|date_format:Y-m-d',
+        ])->validate();
+
+        if (!empty($validatedDates['date_from'])) {
+            $query->whereDate('created_at', '>=', $validatedDates['date_from']);
         }
 
-        if ($request->filled('date_to')) {
-            $query->whereDate('created_at', '<=', $request->input('date_to'));
+        if (!empty($validatedDates['date_to'])) {
+            $query->whereDate('created_at', '<=', $validatedDates['date_to']);
         }
 
         $perPage = min(max((int) $request->input('per_page', 25), 10), 100);
@@ -180,8 +202,13 @@ class ActivityLogController extends Controller
      */
     public function funnel(Request $request): JsonResponse
     {
-        $dateFrom = $request->input('date_from', now()->subDays(30)->toDateString());
-        $dateTo = $request->input('date_to', now()->toDateString());
+        $validatedDates = Validator::make($request->only(['date_from', 'date_to']), [
+            'date_from' => 'nullable|date_format:Y-m-d',
+            'date_to' => 'nullable|date_format:Y-m-d',
+        ])->validate();
+
+        $dateFrom = $validatedDates['date_from'] ?? now()->subDays(30)->toDateString();
+        $dateTo = $validatedDates['date_to'] ?? now()->toDateString();
 
         $base = ActivityLog::whereDate('created_at', '>=', $dateFrom)
             ->whereDate('created_at', '<=', $dateTo);

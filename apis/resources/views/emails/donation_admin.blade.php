@@ -3,7 +3,7 @@
 @section('content')
     <div style="background: #eef2ff; border-left: 4px solid #4338ca; padding: 12px 16px; border-radius: 4px; margin-bottom: 20px;">
         <strong style="color: #312e81; font-size: 15px;">Executive Alert: Real-Time Donation Received</strong>
-        <p style="margin: 4px 0 0 0; font-size: 13px; color: #3730a3;">A new contribution has been completed on the portal via Razorpay.</p>
+        <p style="margin: 4px 0 0 0; font-size: 13px; color: #3730a3;">A new contribution has been completed on the portal via {{ ucfirst($donation->payment_method ?? 'Cashfree') }}.</p>
     </div>
 
     <div class="card">
@@ -26,14 +26,14 @@
             </tr>
             <tr style="border-bottom: 1px solid #e4e2dc;">
                 <td style="padding: 8px 0; color: #6c757d;">Donor Phone:</td>
-                <td style="padding: 8px 0; color: #0b1b3a; text-align: right;">{{ $donation->donor_phone }}</td>
+                <td style="padding: 8px 0; color: #0b1b3a; text-align: right;">{{ \App\Support\PersonRules::displayMobile($donation->donor_phone) }}</td>
             </tr>
             <tr style="border-bottom: 1px solid #e4e2dc;">
                 <td style="padding: 8px 0; color: #6c757d;">Designated Cause:</td>
                 <td style="padding: 8px 0; text-transform: capitalize; color: #0b1b3a; text-align: right;">{{ $donation->designation }}</td>
             </tr>
             <tr style="border-bottom: 1px solid #e4e2dc;">
-                <td style="padding: 8px 0; color: #6c757d;">Razorpay Payment ID:</td>
+                <td style="padding: 8px 0; color: #6c757d;">Gateway Payment ID:</td>
                 <td style="padding: 8px 0; font-family: monospace; color: #0b1b3a; text-align: right;">{{ $donation->transaction_id ?? 'N/A' }}</td>
             </tr>
             <tr style="border-bottom: 1px solid #e4e2dc;">
@@ -56,7 +56,7 @@
     </div>
 
     <div style="text-align: center; margin-top: 24px;">
-        <a href="http://localhost:3001" class="btn" style="background: #0b1b3a; color: white;">
+        <a href="{{ config('ngo.admin_url') }}" class="btn" style="background: #0b1b3a; color: white;">
             Open Admin Command Center
         </a>
     </div>

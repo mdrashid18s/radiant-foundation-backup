@@ -71,7 +71,7 @@ class Enquiry extends Model
     public function scopeSearch($query, ?string $term)
     {
         if ($term) {
-            $cleaned = trim($term);
+            $cleaned = addcslashes(trim($term), '%_\\');
             return $query->where(function ($q) use ($cleaned) {
                 $q->where('name', 'like', "%{$cleaned}%")
                   ->orWhere('email', 'like', "%{$cleaned}%")

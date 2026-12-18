@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\AuditLog;
 use App\Models\Enquiry;
 use App\Models\SiteStat;
+use App\Support\PersonRules;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -27,14 +28,16 @@ class EnquiryController extends Controller
             ], 200);
         }
 
+        PersonRules::normalise($request);
+
         $validator = Validator::make($request->all(), [
             'type' => 'required|string|in:general,volunteer,partner,csr',
-            'name' => 'required|string|min:2|max:120',
-            'email' => 'required|email:rfc,dns|max:150',
-            'phone' => 'nullable|string|max:30',
+            'name' => PersonRules::name(),
+            'email' => PersonRules::email('email:rfc,dns'),
+            'phone' => PersonRules::phone(required: false),
             'message' => 'required|string|min:5|max:3000',
             'consent' => 'nullable|boolean',
-        ]);
+        ], PersonRules::MESSAGES);
 
         if ($validator->fails()) {
             return response()->json([
@@ -56,7 +59,7 @@ class EnquiryController extends Controller
             'email' => $email,
             'phone' => isset($validated['phone']) ? strip_tags(trim($validated['phone'])) : null,
             'message' => strip_tags(trim($validated['message'])),
-            'consent_given' => !empty($validated['consent']) ? 1 : 1,
+            'consent_given' => !empty($validated['consent']) ? 1 : 0,
             'status' => 'new',
             'ip_address' => $request->ip(),
             'user_agent' => substr($request->userAgent() ?? '', 0, 250),
@@ -82,7 +85,7 @@ class EnquiryController extends Controller
         $status = $request->query('status');
         $type = $request->query('type');
         $search = $request->query('search');
-        $perPage = min((int) $request->query('per_page', 15), 50);
+        $perPage = min(max((int) $request->query('per_page', 15), 1), 50);
 
         $query = Enquiry::with(['resolver:id,name,email', 'donor:id,name,email,phone'])
             ->status($status)
